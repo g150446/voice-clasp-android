@@ -1647,7 +1647,8 @@ internal class VoiceProcessor(
             val screenContext = takePendingHarnessScreen()
             val readerModeRequested = ReadingPassthrough.isRequested(query)
             if (readerModeRequested) {
-                val enabled = BleConnectionService.setReadingPassthroughEnabled(appContext, true)
+                // Through the mode itself, so reader on/off can never disagree with the mode.
+                val enabled = BleConnectionService.setInteractionMode(appContext, InteractionMode.READER)
                 if (!enabled) {
                     val message = "リーダーモードにはG2プラグインの接続が必要です"
                     BleConnectionService.setResponse(message)

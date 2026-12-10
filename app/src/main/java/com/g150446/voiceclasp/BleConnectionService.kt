@@ -153,12 +153,10 @@ class BleConnectionService : Service() {
         private val _smartGlassesState = MutableStateFlow(SmartGlassesState())
         val smartGlassesState: StateFlow<SmartGlassesState> = _smartGlassesState.asStateFlow()
 
-        private val _readingPassthroughEnabled = MutableStateFlow(false)
-        val readingPassthroughEnabled: StateFlow<Boolean> =
-            _readingPassthroughEnabled.asStateFlow()
-
-        private val _interactionMode = MutableStateFlow(InteractionMode.AI)
-        val interactionMode: StateFlow<InteractionMode> = _interactionMode.asStateFlow()
+        // The interaction mode has one owner; reader on/off is derived from it (mode == READER).
+        private val modeState = InteractionModeState()
+        val readingPassthroughEnabled: StateFlow<Boolean> = modeState.readerEnabled
+        val interactionMode: StateFlow<InteractionMode> = modeState.mode
 
         // Only a spoken switch moves the app screen; a plugin drop or a restored mode must not.
         private val _voiceModeSwitches = MutableSharedFlow<InteractionMode>(extraBufferCapacity = 1)
@@ -397,11 +395,26 @@ class BleConnectionService : Service() {
         }
 
         fun initializeReadingPassthroughEnabled(context: Context) {
-            // Reader mode itself always starts off; Harbor/AI may restore from prefs.
-            ReadingPassthroughPreferences(context).setEnabled(false)
-            _readingPassthroughEnabled.value = false
-            EvenG2ReadingSession.setEnabled(false)
+            // Reader mode itself always starts off; Harbor/AI may restore from the saved mode.
             restoreInteractionMode(context)
+        }
+
+        /** The only way the mode changes: [modeState] saves it and derives reader on/off. */
+        private fun commitInteractionMode(context: Context, mode: InteractionMode) {
+            applyReaderChange(modeState.set(mode, InteractionModePreferences(context)))
+        }
+
+        /** Mirrors a reader on/off change from [modeState] into the G2 reading session. */
+        private fun applyReaderChange(change: Boolean?) {
+            when (change) {
+                true -> EvenG2ReadingSession.setEnabled(true)
+                false -> {
+                    EvenG2ReadingSession.setEnabled(false)
+                    EvenG2ReadingSession.clearDisplay()
+                    setErrorMessage("")
+                }
+                null -> Unit
+            }
         }
 
         /**
@@ -409,23 +422,16 @@ class BleConnectionService : Service() {
          * Reader requires G2. Harbor is phone/HarnessNode capable and only requires pairing.
          */
         private fun restoreInteractionMode(context: Context) {
-            val saved = InteractionModePreferences(context).mode()
-            when (saved) {
-                InteractionMode.AI -> {
-                    _interactionMode.value = InteractionMode.AI
-                }
+            when (modeState.saved(InteractionModePreferences(context))) {
+                InteractionMode.AI -> commitInteractionMode(context, InteractionMode.AI)
                 InteractionMode.HARBOR -> {
                     val paired = instance?.harborMirrorController?.isPaired()
                         ?: hasStoredHarborCredentials(context)
                     if (!paired) {
-                        fallBackToAiMode(
-                            context,
-                            reason = "Terminal Harborのペアリングがありません",
-                            clearSaved = true,
-                        )
+                        fallBackToAiMode(context, reason = "Terminal Harborのペアリングがありません")
                         return
                     }
-                    _interactionMode.value = InteractionMode.HARBOR
+                    commitInteractionMode(context, InteractionMode.HARBOR)
                     instance?.harborMirrorController?.setMode(InteractionMode.HARBOR)
                     if (EvenG2ReadingSession.isClientActive()) {
                         EvenG2ReadingSession.publishHarbor(null, null, "Terminal Harborに再接続中…")
@@ -433,29 +439,27 @@ class BleConnectionService : Service() {
                     setResponse("Harborモードを復元しました")
                 }
                 InteractionMode.READER -> {
-                    // Reader requires a fresh Kindle capture; keep preference but start in AI.
-                    _interactionMode.value = InteractionMode.AI
+                    // Reader requires a fresh Kindle capture, so a restart starts in AI.
+                    commitInteractionMode(context, InteractionMode.AI)
                     setResponse("リーダーモードは再起動後は手動で開始してください")
                 }
                 InteractionMode.EPUB -> {
                     if (!EpubReaderHub.get(context).hasLastBook()) {
-                        InteractionModePreferences(context).setMode(InteractionMode.AI)
-                        _interactionMode.value = InteractionMode.AI
+                        commitInteractionMode(context, InteractionMode.AI)
                         setResponse("EPUBモードを解除しました: 開いた本がありません")
                         return
                     }
                     // The glass shows the book once the plugin polls (see the service loop).
-                    _interactionMode.value = InteractionMode.EPUB
+                    commitInteractionMode(context, InteractionMode.EPUB)
                     setResponse("EPUBモードを復元しました")
                 }
                 InteractionMode.OPENCLAW -> {
                     if (!isOpenClawConfigured(context)) {
-                        InteractionModePreferences(context).setMode(InteractionMode.AI)
-                        _interactionMode.value = InteractionMode.AI
+                        commitInteractionMode(context, InteractionMode.AI)
                         setResponse("OpenClawモードを解除しました: Gateway tokenが未設定です")
                         return
                     }
-                    _interactionMode.value = InteractionMode.OPENCLAW
+                    commitInteractionMode(context, InteractionMode.OPENCLAW)
                     instance?.openClawMirrorController?.setMode(InteractionMode.OPENCLAW)
                     setResponse("OpenClawモードを復元しました")
                 }
@@ -466,84 +470,26 @@ class BleConnectionService : Service() {
             OpenClawPrefs.getToken(context).isNotBlank()
 
         /**
-         * When G2 becomes active again, resume a saved Harbor mode if still paired.
-         * Called from the 500ms UI poll loop.
+         * Follows the G2 plugin from the 500ms UI poll loop: drops reader mode and glass output
+         * when the plugin stops polling.
          *
-         * Must not fire while reader passthrough is on: the home screen's "リーダーモード"
-         * switch enables it via [setReadingPassthroughEnabled] directly, without going
-         * through [setInteractionMode], so it never updates the saved preference checked
-         * here. Without this guard, a stale saved=HARBOR preference (from any earlier
-         * Harbor session) forces this back into Harbor mode every poll tick, and the
-         * HARBOR branch of setInteractionMode turns reader passthrough back off — Kindle
-         * content silently stops reaching the glasses.
+         * It no longer restores a saved Harbor/OpenClaw mode: the saved mode always equals the
+         * live one (see [InteractionModeState]), so there is nothing to restore while running.
+         * The old restore here pulled reader mode back into Harbor every tick whenever a stale
+         * saved HARBOR was left behind (documents/reader_harbor_mode_conflict.md).
          */
         fun syncInteractionModeWithG2Client(context: Context) {
             syncReaderModeWithG2Client(context)
             syncResponseOutputTargetWithG2Client(context)
-            val saved = InteractionModePreferences(context).mode()
-            if (!EvenG2ReadingSession.isClientActive()) return
-            if (saved == InteractionMode.HARBOR &&
-                _interactionMode.value != InteractionMode.HARBOR &&
-                !_readingPassthroughEnabled.value &&
-                _harborConnectionState.value.paired
-            ) {
-                if (setInteractionMode(context, InteractionMode.HARBOR)) {
-                    setResponse("Harborモードを復元しました")
-                }
-            }
-            if (saved == InteractionMode.OPENCLAW &&
-                _interactionMode.value != InteractionMode.OPENCLAW &&
-                !_readingPassthroughEnabled.value &&
-                isOpenClawConfigured(context)
-            ) {
-                if (setInteractionMode(context, InteractionMode.OPENCLAW)) {
-                    setResponse("OpenClawモードを復元しました")
-                }
-            }
         }
 
-        private fun fallBackToAiMode(
-            context: Context,
-            reason: String,
-            clearSaved: Boolean,
-        ) {
-            if (clearSaved) InteractionModePreferences(context).setMode(InteractionMode.AI)
-            _interactionMode.value = InteractionMode.AI
+        private fun fallBackToAiMode(context: Context, reason: String) {
+            commitInteractionMode(context, InteractionMode.AI)
             instance?.harborMirrorController?.setMode(InteractionMode.AI)
             val message = "Harborモードを解除しました: $reason"
             setResponse(message)
             EvenG2ReadingSession.publishResponse(message)
             setErrorMessage(reason)
-        }
-
-        /**
-         * @return true when the requested state was applied (or already matched).
-         * Enabling requires an active Even G2 Voice Clasp plugin.
-         */
-        fun setReadingPassthroughEnabled(
-            context: Context,
-            enabled: Boolean,
-            notifyG2: Boolean = true,
-        ): Boolean {
-            if (enabled && !EvenG2ReadingSession.isClientActive()) {
-                Log.i(TAG, "Reader mode enable refused: G2 plugin not connected")
-                return false
-            }
-            if (_readingPassthroughEnabled.value == enabled) {
-                if (enabled) EvenG2ReadingSession.setEnabled(true)
-                return true
-            }
-            ReadingPassthroughPreferences(context).setEnabled(enabled)
-            _readingPassthroughEnabled.value = enabled
-            EvenG2ReadingSession.setEnabled(enabled)
-            if (notifyG2 && EvenG2ReadingSession.isClientActive()) {
-                EvenG2ReadingSession.publishReaderModeStatus(enabled)
-            } else if (!enabled) {
-                EvenG2ReadingSession.clearDisplay()
-            }
-            instance?.publishEvenG2UiState()
-            if (!enabled) setErrorMessage("")
-            return true
         }
 
         fun setInteractionMode(context: Context, mode: InteractionMode): Boolean {
@@ -563,42 +509,38 @@ class BleConnectionService : Service() {
                 )
                 return false
             }
+            // Commit first: leaving reader clears the glass before the new mode paints it.
+            commitInteractionMode(context, mode)
             when (mode) {
                 InteractionMode.AI -> {
-                    setReadingPassthroughEnabled(context, false, notifyG2 = false)
                     setResponseOutputTarget(context, ResponseOutputTarget.SMART_GLASSES)
                     EvenG2ReadingSession.publishResponse("Pilotモード")
                 }
                 InteractionMode.READER -> {
-                    service?.harborMirrorController?.setMode(InteractionMode.AI)
-                    if (!setReadingPassthroughEnabled(context, true, notifyG2 = false)) return false
                     setResponseOutputTarget(context, ResponseOutputTarget.SMART_GLASSES)
                     EvenG2ReadingSession.publishReaderModeStatus(true)
                 }
                 InteractionMode.HARBOR -> {
-                    setReadingPassthroughEnabled(context, false, notifyG2 = false)
-                    service?.harborMirrorController?.setMode(InteractionMode.HARBOR)
                     if (EvenG2ReadingSession.isClientActive()) {
                         EvenG2ReadingSession.publishHarbor(null, null, "Terminal Harborに接続中…")
                     }
                 }
                 InteractionMode.EPUB -> {
-                    setReadingPassthroughEnabled(context, false, notifyG2 = false)
                     setResponseOutputTarget(context, ResponseOutputTarget.SMART_GLASSES)
                     // The book itself is published once the mode is set (below).
                 }
                 InteractionMode.OPENCLAW -> {
-                    setReadingPassthroughEnabled(context, false, notifyG2 = false)
                     // OpenClaw is a destination, not an LLM: the mode itself routes requests to it.
                     setResponseOutputTarget(context, ResponseOutputTarget.SMART_GLASSES)
                     EvenG2ReadingSession.publishResponse("OpenClawモード")
                 }
             }
-            if (mode != InteractionMode.HARBOR) service?.harborMirrorController?.setMode(mode)
+            // Reader runs no Harbor mirror; every other mode is passed through as is.
+            service?.harborMirrorController?.setMode(
+                if (mode == InteractionMode.READER) InteractionMode.AI else mode,
+            )
             service?.openClawMirrorController?.setMode(mode)
-            _interactionMode.value = mode
             service?.voiceProcessor?.onInteractionModeChanged(mode)
-            InteractionModePreferences(context).setMode(mode)
             if (mode == InteractionMode.EPUB) EpubReaderHub.enterAsync(context)
             setErrorMessage("")
             service?.publishEvenG2UiState()
@@ -611,12 +553,9 @@ class BleConnectionService : Service() {
 
         fun clearTerminalHarborPairing() {
             instance?.harborMirrorController?.clear()
-            if (_interactionMode.value == InteractionMode.HARBOR) {
+            // Only a live Harbor mode needs leaving; the saved mode always equals the live one.
+            if (modeState.mode.value == InteractionMode.HARBOR) {
                 instance?.let { setInteractionMode(it.applicationContext, InteractionMode.AI) }
-            } else {
-                instance?.let {
-                    InteractionModePreferences(it.applicationContext).setMode(InteractionMode.AI)
-                }
             }
         }
 
@@ -702,12 +641,12 @@ class BleConnectionService : Service() {
 
         /** Drop reader mode when the G2 plugin stops polling (no auto-ON). */
         fun syncReaderModeWithG2Client(context: Context) {
-            if (!_readingPassthroughEnabled.value) return
+            if (!modeState.readerEnabled.value) return
             if (EvenG2ReadingSession.isClientActive()) return
             Log.i(TAG, "Reader mode auto-off: G2 plugin inactive")
-            setReadingPassthroughEnabled(context, false, notifyG2 = false)
-            _interactionMode.value = InteractionMode.AI
-            // Keep saved preference as READER so the user can re-enable manually.
+            // Saved as AI too: a restart never resumes reader mode, so nothing is lost.
+            commitInteractionMode(context, InteractionMode.AI)
+            instance?.voiceProcessor?.onInteractionModeChanged(InteractionMode.AI)
         }
 
         /** Fall back to phone audio when the G2 plugin stops polling (no auto-ON). */
@@ -720,7 +659,7 @@ class BleConnectionService : Service() {
 
         /** Kindle became the foreground app while accessibility is watching. */
         fun onKindleBecameForeground() {
-            if (!_readingPassthroughEnabled.value) return
+            if (!modeState.readerEnabled.value) return
             instance?.voiceProcessor?.onKindleBecameForeground()
         }
 
@@ -878,7 +817,7 @@ class BleConnectionService : Service() {
                 harborMirrorController?.setG2Active(EvenG2ReadingSession.isClientActive())
                 openClawMirrorController?.setG2Active(EvenG2ReadingSession.isClientActive())
                 val g2Active = EvenG2ReadingSession.isClientActive()
-                if (g2Active && !wasG2Active && _interactionMode.value == InteractionMode.EPUB) {
+                if (g2Active && !wasG2Active && modeState.mode.value == InteractionMode.EPUB) {
                     EpubReaderHub.enterAsync(applicationContext)
                 }
                 wasG2Active = g2Active
@@ -1035,7 +974,8 @@ class BleConnectionService : Service() {
         _voiceState.value = VoiceState.READY
         _bleMode.value = false
         _smartGlassesState.value = SmartGlassesState()
-        _interactionMode.value = InteractionMode.AI
+        // Live mode only: the saved mode stays so the next service start restores it.
+        applyReaderChange(modeState.resetForServiceStop())
         instance = null
     }
 
