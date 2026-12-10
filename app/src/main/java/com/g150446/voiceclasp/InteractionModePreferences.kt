@@ -2,18 +2,19 @@ package com.g150446.voiceclasp
 
 import android.content.Context
 
-internal class InteractionModePreferences(context: Context) {
+/** SharedPreferences storage for [InteractionModeState]; nothing else reads or writes it. */
+internal class InteractionModePreferences(context: Context) : InteractionModeStorage {
     private val preferences = context.applicationContext.getSharedPreferences(
         PREFERENCES_NAME,
         Context.MODE_PRIVATE,
     )
 
-    fun mode(): InteractionMode {
+    override fun load(): InteractionMode {
         val raw = preferences.getString(KEY_MODE, InteractionMode.AI.name)
         return InteractionMode.entries.firstOrNull { it.name == raw } ?: InteractionMode.AI
     }
 
-    fun setMode(mode: InteractionMode) {
+    override fun save(mode: InteractionMode) {
         preferences.edit().putString(KEY_MODE, mode.name).apply()
     }
 

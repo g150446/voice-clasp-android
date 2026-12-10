@@ -53,3 +53,18 @@ ONにしたはずのリーダーモードが即座にOFFへ戻される。Kindle
 `./gradlew :app:compileDebugKotlin` / `:app:testDebugUnitTest` は通過。ワイヤレス
 adb（`scripts/adb-wireless.sh`）でmotorola razr 50sへ導入し、Kindle→G2のリーダー
 モードを実際に操作して本文が反映されることを確認した。
+
+## 根本対応：モードの状態を1か所に統合（2026-12-09）
+
+上の「3箇所に分散」を解消した。
+
+- `InteractionModeState`（`InteractionModeState.kt`）だけがモードを持つ。変更は `set()` 経由のみで、
+  そのたびに同じ値を `InteractionModePreferences` へ保存する。保存値とライブ状態は常に一致する。
+- リーダーのオン/オフは独立した値として持たない。`readerEnabled` は `mode == READER` から導出する。
+  G2 側の `EvenG2ReadingSession.setEnabled` も、この変化を受けて1か所（`applyReaderChange`）から呼ぶ。
+- 書き込みだけで読まれていなかった `ReadingPassthroughPreferences` は削除した。
+- 音声の「リーダーモード」要求も `setInteractionMode(READER)` を通すようにした（以前はリーダーだけを直接オンにしていた）。
+- 保存値とライブ状態が食い違わなくなったので、500msポーリングでのHarbor/OpenClaw自動復元は不要になり削除した。
+  復元はサービス起動時の `restoreInteractionMode()` だけが行う。
+- 意図的な例外はサービス停止時の `resetForServiceStop()` のみ。ライブ状態をAIに戻し、保存値は次回起動の復元用に残す。
+- 仕様の変化：G2切断でリーダーが自動オフになったとき、保存値もAIになる（再起動後はもともとリーダーを再開しないため、実質の違いはない）。
