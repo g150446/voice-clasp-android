@@ -454,6 +454,8 @@ fun HomeScreen(
             )
         }
 
+        com.g150446.voiceclasp.sesame.SesameSettingsSection()
+
         // AI screen operation: off until switched on here; only Pilot offers it to the LLM.
         val screenAgentPrefs = remember { ScreenAgentPreferences(context) }
         var screenAgentEnabled by remember { mutableStateOf(screenAgentPrefs.enabled()) }

@@ -22,3 +22,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "VoiceClaspAndroid"
 include(":app")
+include(":sesame-protocol")
