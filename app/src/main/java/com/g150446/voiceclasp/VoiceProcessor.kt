@@ -1,6 +1,10 @@
 package com.g150446.voiceclasp
 
 import com.g150446.voiceclasp.epub.EpubReaderHub
+import com.g150446.voiceclasp.sesame.SesamePairingStore
+import com.g150446.voiceclasp.sesame.SesameRelayClient
+import com.g150446.voiceclasp.sesame.SesameVoiceCommand
+import com.g150446.voiceclasp.sesame.SesameVoiceController
 import android.content.Context
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
@@ -29,6 +33,9 @@ import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 private const val TAG = "VoiceProcessor"
 private const val PCM_SAMPLE_RATE = 16000
@@ -99,6 +106,15 @@ internal enum class RecordingTapAction {
     CONFIRM_HARBOR,
     CANCEL_HARBOR,
 }
+
+/** Short confirm prompt for a remote control; null when nothing waits for a confirm. */
+internal fun remoteConfirmPromptFor(harbor: PendingHarborCommand?, openClawText: String?): String? =
+    when {
+        openClawText != null -> "OpenClaw: $openClawText"
+        harbor != null && harbor.awaitingClarification -> "Harbor (要確認): ${harbor.stt}"
+        harbor != null -> "Harbor: ${harbor.stt}"
+        else -> null
+    }
 
 internal data class PendingHarborCommand(
     val stt: String,
@@ -250,6 +266,22 @@ internal class VoiceProcessor(
 
     private val pcmBuffer = ByteArrayOutputStream()
     private var isCollectingPcm = false
+    /** SESAME lock commands. Unlock asks like the screen agent: Node single tap = go, double tap or silence = stop. */
+    private val sesameVoice by lazy {
+        val store = SesamePairingStore(appContext)
+        SesameVoiceController(
+            loadPairing = store::load,
+            send = SesameRelayClient::send,
+            confirm = { question ->
+                val prompt = "$question 1タップで実行、ダブルタップで中止"
+                BleConnectionService.setResponse(prompt)
+                if (EvenG2ReadingSession.isClientActive()) EvenG2ReadingSession.publishResponse(prompt)
+                speakHarborAnnouncement(prompt, manageVoiceState = false)
+                ScreenAgentState.ask(question)
+            },
+        )
+    }
+
     @Volatile private var nextCapturePurpose = CapturePurpose.AI_QUERY
     @Volatile private var activeCapturePurpose = CapturePurpose.AI_QUERY
     private var recordingStartedAtElapsedMs = 0L
@@ -278,11 +310,30 @@ internal class VoiceProcessor(
     /** stop-then-start job; cancelled by a newer double-tap or pipeline interruption. */
     private var pendingTapStartJob: Job? = null
     @Volatile private var pendingHarborCommand: PendingHarborCommand? = null
+        set(value) {
+            field = value
+            publishRemoteConfirmPrompt()
+        }
     /**
      * OpenClaw mode: the transcript from the Node waiting for a single-tap send (double tap cancels).
      * Shares the Harbor confirm tap contract; nothing is interpreted, the text is sent as spoken.
      */
     @Volatile private var pendingOpenClawText: String? = null
+        set(value) {
+            field = value
+            publishRemoteConfirmPrompt()
+        }
+
+    /**
+     * What a remote control (Pebble) should show as "waiting for your confirm", or null.
+     * Mirrors [pendingHarborCommand] / [pendingOpenClawText]; the Node path does not read it.
+     */
+    private val _remoteConfirmPrompt = MutableStateFlow<String?>(null)
+    internal val remoteConfirmPrompt: StateFlow<String?> = _remoteConfirmPrompt.asStateFlow()
+
+    private fun publishRemoteConfirmPrompt() {
+        _remoteConfirmPrompt.value = remoteConfirmPromptFor(pendingHarborCommand, pendingOpenClawText)
+    }
     /** True while the Harbor intent is still being interpreted; taps are queued. */
     @Volatile private var harborConfirmInterpreting = false
         set(value) {
@@ -1475,16 +1526,25 @@ internal class VoiceProcessor(
 
     /** [preTranscribed] is the G2 command recording's ASR, so it is not transcribed twice. */
     /** Runs [text] through the same path as a recognized node utterance (no audio, no ASR). */
-    internal fun submitTranscript(text: String) {
+    /**
+     * [deliberate]: the user explicitly started this input (Pebble dictation), so the
+     * accidental-trigger gate built for the Node's gesture does not apply.
+     */
+    internal fun submitTranscript(text: String, deliberate: Boolean = false) {
         Log.i(TAG, "submitTranscript: $text")
         scope.launch(Dispatchers.IO) {
-            transcribeAndRespondOnDevice(File(""), TranscriptionResult(text = text))
+            transcribeAndRespondOnDevice(
+                File(""),
+                TranscriptionResult(text = text),
+                skipIntentGate = deliberate,
+            )
         }
     }
 
     private suspend fun transcribeAndRespondOnDevice(
         file: File,
         preTranscribed: TranscriptionResult? = null,
+        skipIntentGate: Boolean = false,
     ) {
         BleConnectionService.setVoiceState(VoiceState.TRANSCRIBING)
         BleConnectionService.setErrorMessage("")
@@ -1555,7 +1615,9 @@ internal class VoiceProcessor(
                 return
             }
 
-            val intentVerdict = UtteranceIntentGate.evaluate(
+            val intentVerdict = if (skipIntentGate) {
+                UtteranceIntentGate.Verdict.PASS
+            } else UtteranceIntentGate.evaluate(
                 text = rawText,
                 baseLanguage = ModelManager.currentSpeechBaseLanguage(appContext),
                 conversationActive =
@@ -1621,6 +1683,20 @@ internal class VoiceProcessor(
                 ?: spokenInteractionModeSwitch(query)
             if (spokenMode != null) {
                 val message = applyInteractionModeSwitch(spokenMode)
+                BleConnectionService.setResponse(message)
+                saveHistoryEntry(
+                    transcription = query,
+                    response = message,
+                    isSilent = false,
+                    errorMessage = "",
+                )
+                presentResponse(message)
+                return
+            }
+            // SESAME (ble-lock-relay): fixed phrases only, never through the LLM. Unlock waits for a tap.
+            SesameVoiceCommand.parse(query)?.let { command ->
+                Log.i(TAG, "SESAME voice command: ${command.name}")
+                val message = sesameVoice.handle(command)
                 BleConnectionService.setResponse(message)
                 saveHistoryEntry(
                     transcription = query,
@@ -2685,6 +2761,67 @@ internal class VoiceProcessor(
                 }
             }
             else -> Log.i(TAG, "Single tap: no recording command (mode, reader/Harbor, or state)")
+        }
+    }
+
+    // --- Remote controls (Pebble). The Node keeps using handleSingleTap / handleDoubleTap. ---
+
+    /** A recognised utterance from a remote (Pebble dictation): same path as a Node recording. */
+    internal fun submitRemoteTranscript(text: String) {
+        val stt = text.trim()
+        if (stt.isEmpty()) return
+        when (BleConnectionService.voiceState.value) {
+            VoiceState.RECORDING, VoiceState.TRANSCRIBING, VoiceState.RESPONDING -> {
+                Log.i(TAG, "Remote transcript ignored: pipeline busy (${BleConnectionService.voiceState.value})")
+                return
+            }
+            VoiceState.SPEAKING -> stopSpeaking()
+            else -> Unit
+        }
+        submitTranscript(stt, deliberate = true)
+    }
+
+    /** Remote "yes": confirms a screen action, OpenClaw send or Harbor command. Never records. */
+    internal fun confirmFromRemote() {
+        if (ScreenAgentState.respond(true)) {
+            Log.i(TAG, "Remote confirm: screen action")
+            return
+        }
+        when {
+            pendingOpenClawText != null -> {
+                Log.i(TAG, "Remote confirm: OpenClaw send")
+                executeOpenClawConfirm()
+            }
+            harborConfirmInterpreting -> {
+                harborConfirmRequested.set(true)
+                Log.i(TAG, "Remote confirm: Harbor confirm queued during interpretation")
+            }
+            pendingHarborCommand != null -> {
+                Log.i(TAG, "Remote confirm: Harbor command")
+                executeHarborConfirm()
+            }
+            else -> Log.i(TAG, "Remote confirm: nothing pending")
+        }
+    }
+
+    /** Remote "stop": refuses a pending confirm, or interrupts whatever the pipeline is doing. */
+    internal fun cancelFromRemote() {
+        if (ScreenAgentState.respond(false)) {
+            Log.i(TAG, "Remote cancel: refuse screen action")
+            return
+        }
+        if (pendingHarborCommand != null || pendingOpenClawText != null || harborConfirmInterpreting) {
+            cancelHarborConfirm("remote")
+            return
+        }
+        when (val state = BleConnectionService.voiceState.value) {
+            VoiceState.RECORDING, VoiceState.TRANSCRIBING, VoiceState.RESPONDING ->
+                interruptHarnessPipeline(state)
+            VoiceState.SPEAKING -> {
+                tts?.stop()
+                interruptHarnessPipeline(state)
+            }
+            else -> Log.i(TAG, "Remote cancel: nothing to cancel ($state)")
         }
     }
 
