@@ -9,6 +9,8 @@
         <package android:name="com.evenrealities.app" />
         <package android:name="com.evenrealities.evenapp" />
         <package android:name="com.openai.chatgpt" />
+        <!-- Pebble: the Core Pebble app's PebbleKit state provider (watch connected?). -->
+        <provider android:authorities="com.getpebble.android.provider.basalt" />
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
