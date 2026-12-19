@@ -23,6 +23,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import com.g150446.voiceclasp.pebble.PebbleController
+import com.g150446.voiceclasp.pebble.PebblePreferences
+import com.g150446.voiceclasp.pebble.PebbleRemoteActions
+import com.g150446.voiceclasp.pebble.PebbleStatus
 import kotlinx.coroutines.launch
 
 private const val TAG = "BleConnectionService"
@@ -192,6 +197,23 @@ class BleConnectionService : Service() {
         private val _nodeGestureDetectEnabled = MutableStateFlow<Boolean?>(null)
         val nodeGestureDetectEnabled: StateFlow<Boolean?> =
             _nodeGestureDetectEnabled.asStateFlow()
+
+        /** Pebble as an extra input device next to the Node; default off. */
+        private val _pebbleEnabled = MutableStateFlow(false)
+        val pebbleEnabled: StateFlow<Boolean> = _pebbleEnabled.asStateFlow()
+
+        private val _pebbleStatus = MutableStateFlow(PebbleStatus())
+        internal val pebbleStatus: StateFlow<PebbleStatus> = _pebbleStatus.asStateFlow()
+
+        fun setPebbleEnabled(context: Context, enabled: Boolean) {
+            PebblePreferences(context).setEnabled(enabled)
+            _pebbleEnabled.value = enabled
+            instance?.applyPebbleEnabled(enabled)
+        }
+
+        fun launchPebbleWatchApp() {
+            instance?.pebbleController?.launchWatchApp()
+        }
 
         /** Recording start/stop beeps; default off. */
         private val _recordingCueEnabled = MutableStateFlow(false)
@@ -736,6 +758,8 @@ class BleConnectionService : Service() {
     private var evenG2BridgeServer: EvenG2BridgeServer? = null
     private var harborMirrorController: HarborMirrorController? = null
     private var openClawMirrorController: OpenClawMirrorController? = null
+    private var pebbleController: PebbleController? = null
+    private var pebbleStatusJob: kotlinx.coroutines.Job? = null
     private var wasG2Active = false
     private lateinit var drivingModeController: DrivingModeController
 
@@ -825,6 +849,8 @@ class BleConnectionService : Service() {
             }
         }
         voiceProcessor = VoiceProcessor(applicationContext, serviceScope)
+        _pebbleEnabled.value = PebblePreferences(applicationContext).enabled()
+        applyPebbleEnabled(_pebbleEnabled.value)
         serviceScope.launch {
             voiceState.collect { state ->
                 onVoiceStateChanged(state)
@@ -961,6 +987,7 @@ class BleConnectionService : Service() {
         harborMirrorController = null
         openClawMirrorController?.setMode(InteractionMode.AI)
         openClawMirrorController = null
+        applyPebbleEnabled(false)
         voiceProcessor?.shutdown()
         if (::drivingModeController.isInitialized) drivingModeController.stop()
         bleManager?.shutdown()
@@ -977,6 +1004,54 @@ class BleConnectionService : Service() {
         // Live mode only: the saved mode stays so the next service start restores it.
         applyReaderChange(modeState.resetForServiceStop())
         instance = null
+    }
+
+    /**
+     * Starts or stops the Pebble input. Separate from [bleManager]: the Node keeps
+     * working the same whether the Pebble is on, off, or connected alongside it.
+     */
+    private fun applyPebbleEnabled(enabled: Boolean) {
+        if (!enabled) {
+            pebbleStatusJob?.cancel()
+            pebbleStatusJob = null
+            pebbleController?.stop()
+            pebbleController = null
+            _pebbleStatus.value = PebbleStatus()
+            return
+        }
+        if (pebbleController != null) return
+        val processor = voiceProcessor ?: return
+        val controller = PebbleController(
+            context = applicationContext,
+            scope = serviceScope,
+            actions = object : PebbleRemoteActions {
+                override fun submitTranscript(text: String) {
+                    acquireProcessingWakeLock()
+                    processor.submitRemoteTranscript(text)
+                }
+                override fun confirm() = processor.confirmFromRemote()
+                override fun cancel() = processor.cancelFromRemote()
+                override fun recordToggle() {
+                    if (_connectionState.value == BleConnectionState.CONNECTED) {
+                        processor.handleSingleTap()
+                    } else {
+                        setErrorMessage("Pebble: 録音できる ClaspNode が接続されていません")
+                    }
+                }
+                override fun showError(message: String) = setErrorMessage(message)
+            },
+            voiceState = voiceState,
+            response = response,
+            confirmPrompt = combine(
+                processor.remoteConfirmPrompt,
+                ScreenAgentState.pendingConfirm,
+            ) { harbor, screen -> screen?.let { "画面操作: $it" } ?: harbor },
+        )
+        pebbleController = controller
+        controller.start()
+        pebbleStatusJob = serviceScope.launch {
+            controller.status.collect { _pebbleStatus.value = it }
+        }
     }
 
     private fun publishEvenG2UiState() {

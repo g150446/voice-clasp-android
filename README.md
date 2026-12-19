@@ -68,6 +68,8 @@ OpenRouter は明示オプトイン（API キー + モデル選択が必須）�
 
 電話マイクでの録音も可能（BLE 未接続時のフォールバック）。
 
+**Pebble 入力（任意・既定 OFF）**: Pebble（初代 Pebble Time から）の watchapp [voice-clasp-pebble](../voice-clasp-pebble) を、Node と並ぶ入力として使える。Pebble 側の Dictation でテキスト化し、LLM 以降は Node の録音と同じ経路を通る。応答はウォッチにも表示される。Node の BLE 経路は変えていない。詳細は [`documents/pebble.md`](documents/pebble.md)。
+
 ---
 
 ## セットアップ

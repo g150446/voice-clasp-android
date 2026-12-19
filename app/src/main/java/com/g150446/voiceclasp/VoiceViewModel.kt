@@ -1,5 +1,6 @@
 package com.g150446.voiceclasp
 
+import com.g150446.voiceclasp.pebble.PebbleStatus
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -89,6 +90,9 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
 
     val recordingCueEnabled: StateFlow<Boolean> =
         BleConnectionService.recordingCueEnabled
+
+    val pebbleEnabled: StateFlow<Boolean> = BleConnectionService.pebbleEnabled
+    internal val pebbleStatus: StateFlow<PebbleStatus> = BleConnectionService.pebbleStatus
 
     val lastPipelineMs: StateFlow<Long> = BleConnectionService.lastPipelineMs
     val modelStatus: StateFlow<ModelStatus> = ModelManager.status
@@ -372,6 +376,14 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setRecordingCueEnabled(enabled: Boolean) {
         BleConnectionService.setRecordingCueEnabled(getApplication(), enabled)
+    }
+
+    fun setPebbleEnabled(enabled: Boolean) {
+        BleConnectionService.setPebbleEnabled(getApplication(), enabled)
+    }
+
+    fun launchPebbleWatchApp() {
+        BleConnectionService.launchPebbleWatchApp()
     }
 
     fun setRecordingTapMode(mode: RecordingTapMode) {

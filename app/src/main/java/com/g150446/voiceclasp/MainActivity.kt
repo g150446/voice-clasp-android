@@ -1,5 +1,6 @@
 package com.g150446.voiceclasp
 
+import com.g150446.voiceclasp.pebble.PebbleSection
 import com.g150446.voiceclasp.epub.EpubLibraryActivity
 import android.Manifest
 import android.content.ActivityNotFoundException
@@ -229,6 +230,8 @@ fun HomeScreen(
     val gestureDetectEnabled by viewModel.gestureDetectEnabled.collectAsState()
     val nodeGestureDetectEnabled by viewModel.nodeGestureDetectEnabled.collectAsState()
     val recordingCueEnabled by viewModel.recordingCueEnabled.collectAsState()
+    val pebbleEnabled by viewModel.pebbleEnabled.collectAsState()
+    val pebbleStatus by viewModel.pebbleStatus.collectAsState()
     val modelStatus by viewModel.modelStatus.collectAsState()
     val lastPipelineMs by viewModel.lastPipelineMs.collectAsState()
     val recordingTapLabel = if (recordingTapMode == RecordingTapMode.DOUBLE) {
@@ -453,6 +456,8 @@ fun HomeScreen(
                 modifier = Modifier.padding(bottom = 8.dp),
             )
         }
+
+        com.g150446.voiceclasp.sesame.SesameSettingsSection()
 
         // AI screen operation: off until switched on here; only Pilot offers it to the LLM.
         val screenAgentPrefs = remember { ScreenAgentPreferences(context) }
@@ -1027,6 +1032,13 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 8.dp),
+        )
+
+        PebbleSection(
+            enabled = pebbleEnabled,
+            status = pebbleStatus,
+            onEnabledChange = viewModel::setPebbleEnabled,
+            onLaunchWatchApp = viewModel::launchPebbleWatchApp,
         )
 
         Row(
