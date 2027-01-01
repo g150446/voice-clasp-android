@@ -16,6 +16,7 @@ import androidx.core.app.NotificationCompat
 import android.app.PendingIntent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -24,13 +25,18 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import com.g150446.voiceclasp.pebble.PebbleController
 import com.g150446.voiceclasp.pebble.PebblePreferences
 import com.g150446.voiceclasp.pebble.PebbleRemoteActions
 import com.g150446.voiceclasp.pebble.PebbleStatus
 import kotlinx.coroutines.launch
+import java.io.File
 
 private const val TAG = "BleConnectionService"
+
+/** Examples are repeated every few seconds; a pause means the user has finished. */
+private const val EXAMPLE_TIMEOUT_MS = 180_000L
 private const val NOTIFICATION_ID = 1001
 private const val CHANNEL_ID = "ble_connection"
 private const val WAKE_LOCK_TAG = "HarnessVoice:BleConnectionWakeLock"
@@ -181,13 +187,29 @@ class BleConnectionService : Service() {
         val lastPipelineMs: StateFlow<Long> = _lastPipelineMs.asStateFlow()
 
         /** What the app asked the node to do about trajectory capture. */
-        private val _gestureCaptureEnabled = MutableStateFlow(false)
-        val gestureCaptureEnabled: StateFlow<Boolean> = _gestureCaptureEnabled.asStateFlow()
+        private val _gestureCaptureMode = MutableStateFlow(GestureCaptureMode.OFF)
+        val gestureCaptureMode: StateFlow<GestureCaptureMode> = _gestureCaptureMode.asStateFlow()
+
+        private val _captureCondition = MutableStateFlow(CaptureCondition())
+        val captureCondition: StateFlow<CaptureCondition> = _captureCondition.asStateFlow()
+
+        private val _captureStatus = MutableStateFlow(GestureCaptureStatus())
+        val captureStatus: StateFlow<GestureCaptureStatus> = _captureStatus.asStateFlow()
+
+        private val captureScope = CoroutineScope(
+            SupervisorJob() + Dispatchers.IO.limitedParallelism(1),
+        )
+        private var gestureDataset: GestureDataset? = null
+
+        /** One sitting under the same conditions; kept whole when splitting the data. */
+        @Volatile
+        private var captureSet = ""
+        private var exampleTimeout: Job? = null
 
         /** What the node reported over 0x39, or null while unconfirmed. */
-        private val _nodeGestureCaptureEnabled = MutableStateFlow<Boolean?>(null)
-        val nodeGestureCaptureEnabled: StateFlow<Boolean?> =
-            _nodeGestureCaptureEnabled.asStateFlow()
+        private val _nodeGestureCaptureMode = MutableStateFlow<GestureCaptureMode?>(null)
+        val nodeGestureCaptureMode: StateFlow<GestureCaptureMode?> =
+            _nodeGestureCaptureMode.asStateFlow()
 
         /** Wrist-gesture start/stop; default off (tap-only). */
         private val _gestureDetectEnabled = MutableStateFlow(false)
@@ -258,30 +280,127 @@ class BleConnectionService : Service() {
             instance?.bleManager?.sendToRx(byte)
         }
 
-        fun initializeGestureCaptureEnabled(context: Context) {
-            _gestureCaptureEnabled.value = GestureCapturePreferences(context).enabled()
+        fun initializeGestureCapture(context: Context) {
+            val preferences = GestureCapturePreferences(context)
+            _gestureCaptureMode.value = preferences.mode()
+            _captureCondition.value = preferences.condition()
+            newCaptureSet()
+            // Created up front: `run-as ... tar c files/gesture_trajectories` emits a
+            // corrupt archive with no clear error when the directory is missing.
+            val dir = File(context.applicationContext.filesDir, GestureDataset.DIR_NAME)
+                .apply { mkdirs() }
+            val dataset = GestureDataset(dir)
+            gestureDataset = dataset
+            captureScope.launch { publishCaptureCounts(dataset) }
         }
 
-        fun setGestureCaptureEnabled(context: Context, enabled: Boolean) {
-            GestureCapturePreferences(context).setEnabled(enabled)
-            _gestureCaptureEnabled.value = enabled
-            sendGestureCapture(enabled)
+        fun setGestureCaptureMode(context: Context, mode: GestureCaptureMode) {
+            GestureCapturePreferences(context).setMode(mode)
+            applyCaptureMode(mode)
         }
 
-        /** Re-asserts the switch; the node holds it in RAM only. */
-        private fun sendGestureCapture(enabled: Boolean) {
-            instance?.bleManager?.sendToRx(byteArrayOf(0x06, if (enabled) 0x01 else 0x00))
+        fun setCaptureCondition(context: Context, condition: CaptureCondition) {
+            GestureCapturePreferences(context).setCondition(condition)
+            _captureCondition.value = condition
+            newCaptureSet()
+            restartExampleTimeout()
+        }
+
+        fun undoLastCapture() {
+            val dataset = gestureDataset ?: return
+            captureScope.launch {
+                val undone = dataset.undoLast()
+                publishCaptureCounts(dataset, if (undone) "直前の1件を取り消しました" else "")
+            }
+        }
+
+        private fun applyCaptureMode(mode: GestureCaptureMode, message: String = "") {
+            _gestureCaptureMode.value = mode
+            newCaptureSet()
+            _captureStatus.update { it.copy(message = message) }
+            restartExampleTimeout()
+            sendGestureCapture(mode)
+        }
+
+        /** Example mode left on would label ordinary movement as meant. */
+        private fun restartExampleTimeout() {
+            exampleTimeout?.cancel()
+            if (_gestureCaptureMode.value != GestureCaptureMode.EXAMPLE) return
+            exampleTimeout = captureScope.launch {
+                kotlinx.coroutines.delay(EXAMPLE_TIMEOUT_MS)
+                applyCaptureMode(
+                    GestureCaptureMode.OFF,
+                    "3分間動作がなかったため、お手本の収集を止めました",
+                )
+            }
+        }
+
+        private fun newCaptureSet() {
+            captureSet = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
+                .format(java.util.Date())
+        }
+
+        /** A movement the node collected instead of recording (BLE callback thread). */
+        internal fun onGestureCaptured(trajectory: GestureTrajectory) {
+            val dataset = gestureDataset ?: return
+            val condition = _captureCondition.value
+            val set = captureSet
+            captureScope.launch {
+                val message = when (dataset.save(trajectory, condition, set)) {
+                    GestureDataset.Result.SAVED_EXAMPLE -> {
+                        instance?.captureCue?.playStarted()
+                        restartExampleTimeout()
+                        "お手本を1件保存しました"
+                    }
+                    GestureDataset.Result.SAVED_MISSED -> {
+                        // 3 is any movement in between, such as putting the hand back.
+                        if (trajectory.result != 3) {
+                            instance?.captureCue?.playStopped()
+                            restartExampleTimeout()
+                        }
+                        missedMessage(trajectory)
+                    }
+                    GestureDataset.Result.SAVED_EVERYDAY -> ""
+                    GestureDataset.Result.IGNORED -> return@launch
+                    GestureDataset.Result.FAILED -> "保存に失敗しました"
+                    GestureDataset.Result.FULL -> {
+                        instance?.let {
+                            setGestureCaptureMode(it.applicationContext, GestureCaptureMode.OFF)
+                        }
+                        "保存上限（${GestureDataset.MAX_FILES}件）に達したため、収集を止めました"
+                    }
+                }
+                publishCaptureCounts(dataset, message)
+            }
+        }
+
+        private fun missedMessage(t: GestureTrajectory): String {
+            val swing = t.capture?.swingDeg
+            val reach = t.capture?.reachM
+            val why = if (t.result == 3) "手のひら側への動きが足りません" else "ひねりか静止が足りません"
+            return if (swing == null || reach == null) {
+                why
+            } else {
+                "$why（振れ %.0f°・手のひら側へ %.0fcm）".format(swing, reach * 100)
+            }
+        }
+
+        private fun publishCaptureCounts(dataset: GestureDataset, message: String = "") {
+            _captureStatus.value =
+                GestureCaptureStatus(dataset.counts(), dataset.canUndo, message)
+        }
+
+        /** Re-asserts the mode; the node holds it in RAM only. */
+        private fun sendGestureCapture(mode: GestureCaptureMode) {
+            instance?.bleManager?.sendToRx(byteArrayOf(0x06, mode.wire.toByte()))
         }
 
         internal fun onGestureCaptureAck(ack: BleEvent.GestureCaptureAck) {
-            _nodeGestureCaptureEnabled.value = ack.enabled
-            if (ack.enabled != _gestureCaptureEnabled.value) {
-                // A lean firmware build reports off no matter what we ask, so say
-                // which side disagrees instead of silently retrying forever.
+            _nodeGestureCaptureMode.value = ack.mode
+            if (ack.mode != _gestureCaptureMode.value) {
                 Log.w(
                     TAG,
-                    "Gesture capture mismatch: app=${_gestureCaptureEnabled.value} " +
-                        "node=${ack.enabled}",
+                    "Gesture capture mismatch: app=${_gestureCaptureMode.value} node=${ack.mode}",
                 )
             }
         }
@@ -773,6 +892,7 @@ class BleConnectionService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var bleManager: BleManager? = null
+    private val captureCue by lazy { RecordingCuePlayer(applicationContext) }
     private var voiceProcessor: VoiceProcessor? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var processingWakeLock: PowerManager.WakeLock? = null
@@ -847,14 +967,10 @@ class BleConnectionService : Service() {
         initializeResponseOutputTarget(applicationContext)
         initializeReadingPassthroughEnabled(applicationContext)
         initializeRecordingTapMode(applicationContext)
-        initializeGestureCaptureEnabled(applicationContext)
+        initializeGestureCapture(applicationContext)
         initializeGestureDetectEnabled(applicationContext)
         initializeGestureTiming(applicationContext)
         initializeRecordingCueEnabled(applicationContext)
-        // Create it up front: `run-as ... tar c files/gesture_trajectories` emits a
-        // corrupt archive with no clear error when the directory is missing, and
-        // that would surface at the end of a collection day.
-        GestureTrajectoryStore.directory(applicationContext)
         // Z100 SmartGlassesOutputManager is intentionally not started.
         // Keep the class and Ultralite SDK dependency for a possible future rewire.
         publishEvenG2UiState()
@@ -899,7 +1015,7 @@ class BleConnectionService : Service() {
                         BleConnectionState.CONNECTED -> {
                             acquireWakeLock()
                             setDrivingMode(applicationContext, drivingModeController.mode.value)
-                            sendGestureCapture(_gestureCaptureEnabled.value)
+                            sendGestureCapture(_gestureCaptureMode.value)
                             sendGestureTiming(_gestureTiming.value)
                             sendGestureDetect(_gestureDetectEnabled.value)
                             sendTapNotifyOnly(true)
@@ -909,7 +1025,7 @@ class BleConnectionService : Service() {
                             releaseWakeLock()
                             _nodeDrivingMode.value = null
                             _nodePendingDrivingMode.value = null
-                            _nodeGestureCaptureEnabled.value = null
+                            _nodeGestureCaptureMode.value = null
                             _nodeGestureDetectEnabled.value = null
                             _nodeGestureTiming.value = null
                             // Drop phantom RECORDING/SPEAKING so scan/reconnect UI stays usable
