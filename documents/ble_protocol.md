@@ -95,6 +95,7 @@ Byte 0  Byte 1  Byte 2      Bytes 3+
 | `0x38` | IMU軌跡 end | session, u16 sent, flags（7 B） |
 | `0x39` | IMU収集スイッチ ack | enabled（4 B） |
 | `0x3A` | ジェスチャー検出スイッチ ack | enabled（4 B）。FW `0.0.95+` |
+| `0x3B` | ジェスチャー時間設定 ack | hold_ms u16 LE, voice_wait_ms u16 LE（7 B）。FW `0.0.118+` |
 | `0x40` | 運転モード ack | effective, pending（5 B） |
 | `0xD0` | タップ診断（レジスタ値、接続確立時に1回） | read_ret i8 + レジスタ8 B + u16 + i8（15 B） |
 | `0xD1` | 生 `TAP_SRC`（タップ1回につき1件） | TAP_SRC u8 + read_ret i8（5 B） |
@@ -272,7 +273,9 @@ stage 例（FW 0.0.68）: `0x01` outbound_start, `0x02` outbound_ready,
 `0x0C` stop_palm_up, `0x0D/0E` gyro on/off, `0x0F` outbound_gyro,
 `0x22` hold_sample, `0x23` motion_complete, `0x24` palm_down_gate, `0x80` reset。
 `match_detail` v1=xy, v2=lift入口+imp, v3=roll_at_lift。reason bit0=before_flip, bit1=xy_waive。
-詳細は voice-clasp-node `docs/flex_pronation_gesture.md`。
+FW `0.0.118+` の開始は `0x26` lift_raised, `0x27` lift_reject, `0x28` lift_expired,
+`0x29` lift_match, 声なし終了は `0x2A` no_speech_stop。
+詳細は voice-clasp-node `docs/lift_hold_gesture.md`（旧 stage は `docs/flex_pronation_gesture.md`）。
 
 **Android 側の扱い**
 
@@ -316,7 +319,8 @@ Android は `GestureDiagStore` に蓄積する。停止直後にバッチが届�
 タップ録音はホスト承認（FW `0.0.94+`）で Android が RX を送る。ホーム設定の既定は single で、
 double に変更できるが、**G2接続中はこの設定に関係なく double のみが録音を開始/終了する**
 （Harbor 待機中を含め、single が録音を開始/終了することはない）。
-無音による自動停止（RX `0x00`）は廃止済み。
+Android からの無音による自動停止（RX `0x00`）は廃止済み。FW `0.0.118+` では、ジェスチャーで始めた録音に
+声がないとき Node が自分で終える（TX `0x02`）。タップで始めた録音は対象外。
 
 | バイト | 意味 |
 |---|---|
@@ -327,6 +331,7 @@ double に変更できるが、**G2接続中はこの設定に関係なく doubl
 | `[0x05, m]` | 運転モード（0=通常, 1=運転） |
 | `[0x06, e]` | IMU軌跡収集（0=off, 1=on）。既定 off |
 | `[0x07, e]` | ジェスチャー検出（0=off, 1=on）。既定 off。FW `0.0.95+` |
+| `[0x09, hold u16 LE, voice_wait u16 LE]` | ひねった後の静止（500–3000 ms、既定500）と声なし終了（3000–10000 ms、既定10000）。接続のたびに送る。FW `0.0.118+` |
 | `[0x08, e]` | タップ権限（M5 StickC のみ）。0=ローカル録音トグル（既定・Handy）、1=notify-only。接続時に 1 を送り、Node は切断で 0 に戻す。nRF52/XIAO は無視 |
 
 M5 StickC の単発クリックは既定でファームウェアが録音をトグルするため、Harbor 確認画面や

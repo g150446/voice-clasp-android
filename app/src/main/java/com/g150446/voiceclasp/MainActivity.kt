@@ -44,12 +44,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -229,15 +231,17 @@ fun HomeScreen(
     val nodeGestureCaptureEnabled by viewModel.nodeGestureCaptureEnabled.collectAsState()
     val gestureDetectEnabled by viewModel.gestureDetectEnabled.collectAsState()
     val nodeGestureDetectEnabled by viewModel.nodeGestureDetectEnabled.collectAsState()
+    val gestureTiming by viewModel.gestureTiming.collectAsState()
+    val nodeGestureTiming by viewModel.nodeGestureTiming.collectAsState()
     val recordingCueEnabled by viewModel.recordingCueEnabled.collectAsState()
     val pebbleEnabled by viewModel.pebbleEnabled.collectAsState()
     val pebbleStatus by viewModel.pebbleStatus.collectAsState()
     val modelStatus by viewModel.modelStatus.collectAsState()
     val lastPipelineMs by viewModel.lastPipelineMs.collectAsState()
-    val recordingTapLabel = if (recordingTapMode == RecordingTapMode.DOUBLE) {
-        "ダブルタップ"
-    } else {
-        "シングルタップ"
+    val recordingTapLabel = when (recordingTapMode) {
+        RecordingTapMode.DOUBLE -> "ダブルタップ"
+        RecordingTapMode.SINGLE -> "シングルタップ"
+        RecordingTapMode.OFF -> null
     }
     val context = LocalContext.current
     val displayLocale = LocalConfiguration.current.locales[0]
@@ -528,11 +532,11 @@ fun HomeScreen(
             Text(
                 text = when {
                     drivingMode == DrivingMode.DRIVING ->
-                        "運転モード: ${recordingTapLabel}録音（ホスト承認）"
+                        "運転モード: " + (recordingTapLabel?.let { "${it}録音（ホスト承認）" } ?: "タップ録音オフ")
                     gestureDetectEnabled ->
-                        "通常モード: ジェスチャー / ${recordingTapLabel}録音"
+                        "通常モード: " + listOfNotNull("ジェスチャー", recordingTapLabel).joinToString(" / ") + "録音"
                     else ->
-                        "通常モード: ${recordingTapLabel}録音"
+                        "通常モード: " + (recordingTapLabel?.let { "${it}録音" } ?: "Nodeからの録音オフ")
                 },
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -939,30 +943,37 @@ fun HomeScreen(
                 .padding(bottom = 8.dp),
         )
 
+        Text(
+            text = "タップで録音",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.fillMaxWidth(),
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = "ダブルタップで録音",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Switch(
-                checked = recordingTapMode == RecordingTapMode.DOUBLE,
-                onCheckedChange = { useDoubleTap ->
-                    viewModel.setRecordingTapMode(
-                        if (useDoubleTap) RecordingTapMode.DOUBLE else RecordingTapMode.SINGLE,
-                    )
-                },
-            )
+            listOf(
+                RecordingTapMode.DOUBLE to "ダブル",
+                RecordingTapMode.SINGLE to "シングル",
+                RecordingTapMode.OFF to "使わない",
+            ).forEach { (mode, label) ->
+                FilterChip(
+                    selected = recordingTapMode == mode,
+                    onClick = { viewModel.setRecordingTapMode(mode) },
+                    label = { Text(label) },
+                )
+            }
         }
         Text(
-            text = if (recordingTapMode == RecordingTapMode.DOUBLE) {
-                "オン — G2未接続時はダブルタップで録音開始/終了（接続中はモード別の指示）"
-            } else {
-                "オフ — G2未接続時はシングルタップで録音開始/終了（接続中はダブルタップのみで録音、モード別の指示）"
+            text = when (recordingTapMode) {
+                RecordingTapMode.DOUBLE ->
+                    "G2未接続時はダブルタップで録音開始/終了（接続中はモード別の指示）"
+                RecordingTapMode.SINGLE ->
+                    "G2未接続時はシングルタップで録音開始/終了（接続中はダブルタップのみで録音、モード別の指示）"
+                RecordingTapMode.OFF ->
+                    "Nodeのタップでは録音の開始/終了も応答の中断もしません。確認への返答とページ送りは使えます" +
+                        if (gestureDetectEnabled) "" else "。今はジェスチャー録音もオフのため、Nodeから録音できません"
             },
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -987,10 +998,11 @@ fun HomeScreen(
             )
         }
         val detectStatus = when {
-            !gestureDetectEnabled -> "オフ — ${recordingTapLabel}のみ（誤認識防止）"
+            !gestureDetectEnabled ->
+                "オフ" + recordingTapLabel?.let { " — ${it}のみ（誤認識防止）" }.orEmpty()
             nodeGestureDetectEnabled == null -> "オン（Node未確認・FW 0.0.95+ が必要）"
             nodeGestureDetectEnabled == true ->
-                "オン — 手首ジェスチャーで録音開始/停止"
+                "オン — 肘を曲げて手を上げ、手首をひねって止めると録音開始。手を下ろすと終了"
             else -> "Nodeがオフを報告（未対応ファームの可能性）"
         }
         Text(
@@ -1005,6 +1017,15 @@ fun HomeScreen(
                 .fillMaxWidth()
                 .padding(bottom = 8.dp),
         )
+
+        if (gestureDetectEnabled) {
+            GestureTimingControls(
+                timing = gestureTiming,
+                nodeTiming = nodeGestureTiming,
+                nodeConnected = nodeGestureDetectEnabled != null,
+                onChange = viewModel::setGestureTiming,
+            )
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1335,6 +1356,65 @@ fun HomeScreen(
             Text("ジェスチャ診断")
         }
     }
+}
+
+@Composable
+private fun GestureTimingControls(
+    timing: GestureTiming,
+    nodeTiming: GestureTiming?,
+    nodeConnected: Boolean,
+    onChange: (GestureTiming) -> Unit,
+) {
+    MsSlider(
+        label = "ひねった後の静止時間",
+        valueMs = timing.holdMs,
+        range = GestureTiming.HOLD_MS_RANGE,
+        stepMs = GestureTiming.HOLD_STEP_MS,
+        format = { "%.1f秒".format(it / 1000f) },
+        onCommit = { onChange(timing.copy(holdMs = it)) },
+    )
+    MsSlider(
+        label = "声がないとき終了するまで",
+        valueMs = timing.voiceWaitMs,
+        range = GestureTiming.VOICE_WAIT_MS_RANGE,
+        stepMs = GestureTiming.VOICE_WAIT_STEP_MS,
+        format = { "${it / 1000}秒" },
+        onCommit = { onChange(timing.copy(voiceWaitMs = it)) },
+    )
+    Text(
+        text = when {
+            !nodeConnected -> "Nodeに接続すると反映します"
+            nodeTiming == timing -> "Nodeに反映済み（ジェスチャーで始めた録音だけに効きます）"
+            else -> "Node未反映（FW 0.0.118+ が必要）"
+        },
+        fontSize = 11.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+    )
+}
+
+/** Shows the value while dragging and reports it once, on release. */
+@Composable
+private fun MsSlider(
+    label: String,
+    valueMs: Int,
+    range: IntRange,
+    stepMs: Int,
+    format: (Int) -> String,
+    onCommit: (Int) -> Unit,
+) {
+    var position by remember(valueMs) { mutableStateOf(valueMs.toFloat()) }
+    val shown = snapMs(position, range, stepMs)
+    Text(text = "$label: ${format(shown)}", fontSize = 13.sp)
+    Slider(
+        value = position,
+        onValueChange = { position = it },
+        onValueChangeFinished = { onCommit(shown) },
+        valueRange = range.first.toFloat()..range.last.toFloat(),
+        steps = (range.last - range.first) / stepMs - 1,
+    )
 }
 
 @Composable

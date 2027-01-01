@@ -81,6 +81,21 @@ data class GestureDiagEntry(
             0x23 ->
                 "動作完了 実測 elapsed=%.0fms gyPeak=%.0f ∫ωy=%.1f° | 期限<4500ms"
                     .format(Locale.US, v1, v2, v3)
+            0x26 ->
+                "挙上成立 実測 傾き=%.0f° 高さ=%.2fm ひねり=%+.0f° | 閾値 傾き≥60 高さ≥0.08 ひねり≥45"
+                    .format(Locale.US, v1, v2, v3)
+            0x27 ->
+                "挙上不成立 実測 傾き=%.0f° 高さ=%+.2fm 速度=%.2fm/s | 閾値 傾き≥60 高さ≥0.08"
+                    .format(Locale.US, v1, v2, v3)
+            0x28 ->
+                "挙上後に不成立 実測 傾き=%.0f° 高さ=%.2fm ひねり=%+.0f° | 閾値 ひねり≥45"
+                    .format(Locale.US, v1, v2, v3)
+            0x29 ->
+                "開始 実測 傾き=%.0f° 高さ=%.2fm ひねり=%+.0f°"
+                    .format(Locale.US, v1, v2, v3)
+            0x2A ->
+                "声なし終了 経過=%.0fms 背景=%.0f 直近=%.0f"
+                    .format(Locale.US, v1, v2, v3)
             0x24 ->
                 "掌下ゲート $reasonName  v1=%.2f v2=%.2f v3=%.2f"
                     .format(Locale.US, v1, v2, v3)
@@ -126,6 +141,11 @@ data class GestureDiagEntry(
             0x23 to "motion_complete",
             0x24 to "palm_down_gate",
             0x25 to "lift_near_miss",
+            0x26 to "lift_raised",
+            0x27 to "lift_reject",
+            0x28 to "lift_expired",
+            0x29 to "lift_match",
+            0x2A to "no_speech_stop",
             0x80 to "reset",
         )
         val REASON_NAMES = mapOf(
@@ -164,10 +184,13 @@ data class GestureDiagEntry(
         /** High-rate samples omitted from voice-history storage. */
         private val SKIP_STAGES_FOR_HISTORY = setOf(0x21)
 
+        /** outbound_start (up to FW 0.0.117), lift_raised (0.0.118+). */
+        private val SEQUENCE_START_STAGES = setOf(0x01, 0x26)
+
         /** Always keep these when capping history size. */
         private val MILESTONE_STAGES = setOf(
             0x01, 0x02, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F,
-            0x23, 0x24, 0x25, 0x80,
+            0x23, 0x24, 0x25, 0x26, 0x28, 0x29, 0x2A, 0x80,
         )
 
         fun fromJson(obj: JSONObject): GestureDiagEntry = GestureDiagEntry(
@@ -219,7 +242,7 @@ data class GestureDiagEntry(
 
             // Prefer sequence start at last outbound_start before recording start.
             val lastOutbound = inWindow
-                .filter { it.stage == 0x01 && it.receivedAtMs <= recordingStartMs }
+                .filter { it.stage in SEQUENCE_START_STAGES && it.receivedAtMs <= recordingStartMs }
                 .maxByOrNull { it.receivedAtMs }
             val fromMs = lastOutbound?.receivedAtMs ?: inWindow.first().receivedAtMs
             val filtered = inWindow.filter { it.receivedAtMs >= fromMs }

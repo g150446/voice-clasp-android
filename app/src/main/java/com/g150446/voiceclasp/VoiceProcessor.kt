@@ -206,6 +206,8 @@ internal fun recordingTapAction(
             }
         }
     }
+    // Answers to a visible confirm prompt (above) still work; everything else is off, G2 or not.
+    if (mode == RecordingTapMode.OFF) return RecordingTapAction.NONE
     if (event == RecordingTapEvent.SINGLE) {
         // While G2 is active, single tap never starts or stops a recording — only
         // double tap does. Single tap's remaining roles are glass-side pagination
