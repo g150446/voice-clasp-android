@@ -74,7 +74,6 @@ class HistoryRepository(context: Context) {
                 put("isSilent", entry.isSilent)
                 put("errorMessage", entry.errorMessage)
                 put("gestureDiags", GestureDiagEntry.listToJson(entry.gestureDiags))
-                entry.trajectoryFile?.let { put("trajectoryFile", it) }
                 if (entry.diagsFromNodeBatch) put("diagsFromNodeBatch", true)
                 entry.gestureLabel?.let { put("gestureLabel", it.name) }
                 if (entry.interactionMode.isNotBlank()) put("interactionMode", entry.interactionMode)
@@ -96,7 +95,6 @@ class HistoryRepository(context: Context) {
         isSilent = obj.optBoolean("isSilent", false),
         errorMessage = obj.optString("errorMessage", ""),
         gestureDiags = GestureDiagEntry.listFromJson(obj.optJSONArray("gestureDiags")),
-        trajectoryFile = obj.optString("trajectoryFile", "").ifBlank { null },
         diagsFromNodeBatch = obj.optBoolean("diagsFromNodeBatch", false),
         gestureLabel = GestureLabel.fromStorage(obj.optString("gestureLabel", "")),
         interactionMode = obj.optString("interactionMode", ""),

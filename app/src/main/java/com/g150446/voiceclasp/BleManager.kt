@@ -66,7 +66,7 @@ sealed class BleEvent {
      * node reset silently turns it off and the app must not assume its last
      * request still holds.
      */
-    data class GestureCaptureAck(val enabled: Boolean) : BleEvent()
+    data class GestureCaptureAck(val mode: GestureCaptureMode) : BleEvent()
 
     /**
      * Gesture detect switch ack (event 0x3A). Independent of driving mode and
@@ -137,7 +137,8 @@ internal fun parseSimpleBleEvent(data: ByteArray): BleEvent? {
 const val OPERATION_MODE_PENDING_NONE = 0xFF
 
 /** Layout version carried by trajectory_begin (0x36); bump with the packing. */
-internal const val TRAJECTORY_VERSION = 1
+/** 2: FW 0.0.123, 3: adds the swing towards the palm (0.0.124). */
+internal val TRAJECTORY_VERSIONS = 2..3
 
 /** [u16 t_ms][flags][f32 ax ay az gx gy gz] per sample in a 0x37 chunk. */
 internal const val TRAJECTORY_SAMPLE_BYTES = 27
@@ -146,7 +147,27 @@ internal const val TRAJECTORY_SAMPLE_BYTES = 27
 internal fun parseGestureCaptureAck(data: ByteArray): BleEvent.GestureCaptureAck? {
     if (data.size < 4 || (data[1].toInt() and 0xFF) != 0x55) return null
     if ((data[2].toInt() and 0xFF) != 0x39) return null
-    return BleEvent.GestureCaptureAck(enabled = data[3].toInt() != 0)
+    val mode = GestureCaptureMode.fromWire(data[3].toInt() and 0xFF) ?: return null
+    return BleEvent.GestureCaptureAck(mode)
+}
+
+/**
+ * The part of trajectory_begin (0x36) that version 2 added after the first 15 bytes:
+ * [mode][fw major, minor, patch][f32 tilt, height, turn][u16 age_ms][u16 hold_ms].
+ */
+internal fun parseGestureCaptureInfo(data: ByteArray): GestureCaptureInfo? {
+    if (data.size < 35) return null
+    return GestureCaptureInfo(
+        mode = GestureCaptureMode.fromWire(data[15].toInt() and 0xFF) ?: return null,
+        firmware = (16..18).joinToString(".") { (data[it].toInt() and 0xFF).toString() },
+        tiltDeg = GestureDiagStore.parseFloatLe(data, 19),
+        heightM = GestureDiagStore.parseFloatLe(data, 23),
+        turnDeg = GestureDiagStore.parseFloatLe(data, 27),
+        ageMs = GestureDiagStore.parseU16Le(data, 31),
+        holdMs = GestureDiagStore.parseU16Le(data, 33),
+        swingDeg = if (data.size >= 43) GestureDiagStore.parseFloatLe(data, 35) else null,
+        reachM = if (data.size >= 43) GestureDiagStore.parseFloatLe(data, 39) else null,
+    )
 }
 
 /** Parses the gesture detect ack (event 0x3A, 4 bytes fixed). */
@@ -853,7 +874,7 @@ class BleManager(
                         //                   [u16 count][u16 period_ms][f32 gyro_bias_y] = 15
                         if (data.size >= 15) {
                             val version = data[3].toInt() and 0xFF
-                            if (version != TRAJECTORY_VERSION) {
+                            if (version !in TRAJECTORY_VERSIONS) {
                                 Log.w(TAG, "Unknown trajectory version $version; ignoring batch")
                                 return
                             }
@@ -864,6 +885,7 @@ class BleManager(
                                 sampleCount = GestureDiagStore.parseU16Le(data, 7),
                                 periodMs = GestureDiagStore.parseU16Le(data, 9),
                                 gyroBiasY = GestureDiagStore.parseFloatLe(data, 11),
+                                capture = parseGestureCaptureInfo(data),
                             )
                         }
                         return
@@ -899,7 +921,7 @@ class BleManager(
                             GestureTrajectoryStore.onEnd(
                                 sentCount = GestureDiagStore.parseU16Le(data, 4),
                                 flags = data[6].toInt() and 0xFF,
-                            )
+                            )?.let(BleConnectionService::onGestureCaptured)
                         }
                         return
                     }

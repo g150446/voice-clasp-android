@@ -47,7 +47,6 @@ class HistoryGestureLabelTest {
             isSilent = false,
             errorMessage = "",
         )
-        assertNull(entry.trajectoryFile)
         assertNull(entry.gestureLabel)
     }
 }

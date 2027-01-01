@@ -76,11 +76,12 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
     private val _harborFontSize = MutableStateFlow(harborFontSizePrefs.size())
     val harborFontSize: StateFlow<Int> = _harborFontSize
 
-    val gestureCaptureEnabled: StateFlow<Boolean> =
-        BleConnectionService.gestureCaptureEnabled
-
-    val nodeGestureCaptureEnabled: StateFlow<Boolean?> =
-        BleConnectionService.nodeGestureCaptureEnabled
+    val gestureCaptureMode: StateFlow<GestureCaptureMode> =
+        BleConnectionService.gestureCaptureMode
+    val nodeGestureCaptureMode: StateFlow<GestureCaptureMode?> =
+        BleConnectionService.nodeGestureCaptureMode
+    val captureCondition: StateFlow<CaptureCondition> = BleConnectionService.captureCondition
+    val captureStatus: StateFlow<GestureCaptureStatus> = BleConnectionService.captureStatus
 
     val gestureDetectEnabled: StateFlow<Boolean> =
         BleConnectionService.gestureDetectEnabled
@@ -370,9 +371,15 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
         return count
     }
 
-    fun setGestureCaptureEnabled(enabled: Boolean) {
-        BleConnectionService.setGestureCaptureEnabled(getApplication(), enabled)
+    fun setGestureCaptureMode(mode: GestureCaptureMode) {
+        BleConnectionService.setGestureCaptureMode(getApplication(), mode)
     }
+
+    fun setCaptureCondition(condition: CaptureCondition) {
+        BleConnectionService.setCaptureCondition(getApplication(), condition)
+    }
+
+    fun undoLastCapture() = BleConnectionService.undoLastCapture()
 
     fun setGestureDetectEnabled(enabled: Boolean) {
         BleConnectionService.setGestureDetectEnabled(getApplication(), enabled)

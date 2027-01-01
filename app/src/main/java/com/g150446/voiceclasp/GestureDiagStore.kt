@@ -67,8 +67,8 @@ data class GestureDiagEntry(
                     )
             }
             0x0C ->
-                // 0.0.69+: hand-lower reverse-lift pulse (opp_imp, peak, pulse_ms)
-                "停止手下ろし 実測 opp_imp=%.3f peak=%.2f pulse=%.0fms | 閾値 imp≥0.10 peak≥0.25 pulse60–2000 settle80ms"
+                // 0.0.121+: tilt back (deg), leaky travel, 1 = tilt / 2 = height
+                "手下ろし終了 実測 戻り=%.0f° 下がり=%+.3f 理由=%.0f（1=姿勢 2=高さ）"
                     .format(Locale.US, v1, v2, v3)
             0x0D ->
                 "ジャイロON odr=%.0f Hz bias_y=%+.2f"
@@ -82,16 +82,16 @@ data class GestureDiagEntry(
                 "動作完了 実測 elapsed=%.0fms gyPeak=%.0f ∫ωy=%.1f° | 期限<4500ms"
                     .format(Locale.US, v1, v2, v3)
             0x26 ->
-                "挙上成立 実測 傾き=%.0f° 高さ=%.2fm ひねり=%+.0f° | 閾値 傾き≥60 高さ≥0.08 ひねり≥45"
+                "挙上成立 実測 傾き=%.0f° 高さ=%.2fm ひねり=%+.0f° | 閾値 傾き≥30かつ高さ≥0.15、または高さ≥0.18"
                     .format(Locale.US, v1, v2, v3)
             0x27 ->
-                "挙上不成立 実測 傾き=%.0f° 高さ=%+.2fm 速度=%.2fm/s | 閾値 傾き≥60 高さ≥0.08"
+                "挙上不成立 実測 傾き=%.0f° 高さ=%+.2fm 速度=%.2fm/s | 閾値 傾き≥30かつ高さ≥0.15、または高さ≥0.18"
                     .format(Locale.US, v1, v2, v3)
             0x28 ->
-                "挙上後に不成立 実測 傾き=%.0f° 高さ=%.2fm ひねり=%+.0f° | 閾値 ひねり≥45"
+                "挙上後に不成立 実測 傾き=%.0f° 高さ=%.2fm ひねり=%+.0f° | 閾値 ひねり≥30（挙上中を含むなら≥60）"
                     .format(Locale.US, v1, v2, v3)
             0x29 ->
-                "開始 実測 傾き=%.0f° 高さ=%.2fm ひねり=%+.0f°"
+                "開始 実測 傾き=%.0f° 高さ=%.2fm 下・外へのひねり=%.0f°"
                     .format(Locale.US, v1, v2, v3)
             0x2A ->
                 "声なし終了 経過=%.0fms 背景=%.0f 直近=%.0f"
@@ -181,6 +181,11 @@ data class GestureDiagEntry(
             0x31 to "lift_start_timeout",
         )
 
+        private const val LIFT_MATCH_STAGE = 0x29
+
+        /** The node blocks a new gesture for 3 s after a recording. */
+        private const val MATCH_PRE_ROLL_MS = 3_000L
+
         /** High-rate samples omitted from voice-history storage. */
         private val SKIP_STAGES_FOR_HISTORY = setOf(0x21)
 
@@ -236,7 +241,10 @@ data class GestureDiagEntry(
                 recordingStartMs + 30_000L
             }
             val inWindow = live.filter { e ->
-                e.receivedAtMs in windowFrom..to && e.stage !in SKIP_STAGES_FOR_HISTORY
+                e.receivedAtMs in windowFrom..to && e.stage !in SKIP_STAGES_FOR_HISTORY &&
+                    // Sent for every gesture start (FW 0.0.122+), debug or not: an older one
+                    // belongs to the recording before this.
+                    !(e.stage == LIFT_MATCH_STAGE && e.receivedAtMs < recordingStartMs - MATCH_PRE_ROLL_MS)
             }
             if (inWindow.isEmpty()) return emptyList()
 

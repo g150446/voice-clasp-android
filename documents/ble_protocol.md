@@ -90,10 +90,10 @@ Byte 0  Byte 1  Byte 2      Bytes 3+
 | `0x33` | ジェスチャ履歴 begin | count, session（5 B）。`GESTURE_DEBUG_HISTORY=1` のみ |
 | `0x34` | ジェスチャ履歴 entry | u16 t_ms, stage, reason, f32×3（19 B） |
 | `0x35` | ジェスチャ履歴 end | count, session（5 B） |
-| `0x36` | IMU軌跡 begin | ver, session, result, reason, u16 count, u16 period_ms, f32 gyro_bias_y（15 B） |
+| `0x36` | IMU軌跡 begin | version 2 は35 B、3 は43 B（下記） |
 | `0x37` | IMU軌跡 chunk | session, u16 start, count + 27 B×count |
 | `0x38` | IMU軌跡 end | session, u16 sent, flags（7 B） |
-| `0x39` | IMU収集スイッチ ack | enabled（4 B） |
+| `0x39` | 学習データ収集 ack | mode（4 B） |
 | `0x3A` | ジェスチャー検出スイッチ ack | enabled（4 B）。FW `0.0.95+` |
 | `0x3B` | ジェスチャー時間設定 ack | hold_ms u16 LE, voice_wait_ms u16 LE（7 B）。FW `0.0.118+` |
 | `0x40` | 運転モード ack | effective, pending（5 B） |
@@ -124,31 +124,23 @@ Byte 0  Byte 1  Byte 2      Bytes 3+
 **RXへ複数コマンドを送るコードを書くときは `sendToRx` を使うこと。** 直接
 `writeCharacteristic` を呼ぶと、この静かな取りこぼしが再発する。
 
-## IMU軌跡の収集（FW `0.0.91+`）
+## 学習データの収集（FW `0.0.123+`）
 
-分類器の学習データ用に、ジェスチャー試行1回分の6軸 IMU（40 Hz、最大384サンプル＝9.6秒）を
-`0x36` / `0x37` / `0x38` でバッチ送信する。**既定オフ**で、AndroidがRXへ
-`[0x06, 0x00/0x01]`（`CMD_SET_GESTURE_CAPTURE`）を書いて切り替える。
-Nodeは `[0x00, 0x55, 0x39, enabled]` を `notify_all_conns()` で返す。
+Android が RX へ `[0x06, mode]` を書く。0=オフ、1=ふだん、2=お手本。Node は `[0x00, 0x55, 0x39, mode]` を全接続へ返す。
+`0.0.91`〜`0.0.122` の `0x06` は 0/1 のみで、後の版ではデバッグ接続が必要だったため、アプリからは働かなかった。
 
-- **NodeはこのスイッチをRAMにしか持たない。** リセットで消えるため、接続時の
-  greeting でも現在値を送り、アプリは接続のたびに再送する。UIにはアプリの意図では
-  なく **Nodeが報告した値**を出す。
-- `GESTURE_DEBUG_HISTORY=0` の痩せたビルドは ack で常にオフを報告する。嘘をつかない。
-- `0x36` の `result` は `1`=録音成立、`2`=シーケンス失敗。**両方送る**ので、
-  正例と負例が同じ経路で揃う。`reason` は失敗理由（`0x30` と同じ体系）。
-- `0x37` は1サンプル27 B（`u16 t_ms`, `flags`, `f32 ax ay az gx gy gz`）を8個ずつ。
-  1試行で約48パケット・10.7 KB。`flags` bit0 はジャイロ通電済みで、
-  掌上ラッチ前のサンプルはジャイロが 0 のまま入っている。
-- **`period_ms` は公称値であり、実サンプル間隔と一致しない。** Nodeの IMU
-  ポーリングはライトスリープ中 50 ms、活動中 25 ms（`main.c` の `imu_poll_ms`）。
-  静止状態での実測は 6005 ms / 118 サンプル ≈ 51 ms 間隔だった。
-  **特徴量抽出では必ず各サンプルの `t_ms` を使い、一定レートを仮定しないこと。**
-  Android は CSV ヘッダに実測中央値（`median_period_ms`）も書き出す。
-- `0x38` の `flags` は bit0=overflow、bit1=notify失敗。
-- **成功時の flush は録音停止処理の中**で走るので音声と競合せず、ASR完了より前に届く。
-- 軌跡は `get_primary_conn()` にしか送らない（10 KBを複製する意味がない）。
-  Mac Handy が primary を握っている間はAndroidに届かない。
+- Node は RAM にだけ保持し、書いた相手が切断するとオフに戻る。アプリが接続のたびに送り直す。UI には Node が報告した値を反映する。
+- 収集中は検出スイッチ `0x07` に関係なく開始判定が動くが、**録音もキュー音も始めない**。運転モード中は動かない。
+- 開始条件を満たすと、直前の最大5秒を**書いた相手にだけ**送る。お手本では、曲げた後に不成立だった動きを `result=2`、
+  曲げたと判定されなかった動き（振れ10°以上）を `result=3`（FW `0.0.124+`）で送る。
+- `0x36`（version 2、35 B。FW `0.0.124+` は version 3、43 B）: ver, session, result, reason, u16 count, u16 period_ms, f32 gyro_bias_y,
+  mode, FW major/minor/patch, f32 tilt, f32 height, f32 turn, u16 age_ms, u16 hold_ms、
+  version 3 は続けて f32 swing_deg（前腕の振れ）, f32 reach_m（手のひら側への移動。逆向きなら負）。
+  version 1（15 B）は Mac ツールの6秒収集（`0x04`）用で、アプリは無視する。
+- `0x37` は1サンプル27 B（`u16 t_ms`, `flags`, `f32 ax ay az gx gy gz`）を8個ずつ。`flags` bit0=ジャイロ通電、bit1=読取成功、bit2=安定。
+  メインループ1周に1パケット送り、送信待ちが詰まったら同じ所から送り直す。
+- **`period_ms` は公称値。特徴量の計算では必ず各サンプルの `t_ms` を使う。**
+- 保存は `GestureDataset`（`filesDir/gesture_trajectories/`、1件1 CSV、上限3000件で収集を停止。古いものは消さない）。
 
 **重要**: 録音セッションの開始/終了は TX `0x01`/`0x02` のみでアプリ状態を動かす。
 Node（`0.0.94+`）は single (`0x14`) / double (`0x12`) を **notify-only** とする。
@@ -329,7 +321,7 @@ Android からの無音による自動停止（RX `0x00`）は廃止済み。FW 
 | `0x02` | **primary 宣言**（last-write-wins） |
 | `0x03` | **primary 譲渡**（自分以外の接続を primary にする） |
 | `[0x05, m]` | 運転モード（0=通常, 1=運転） |
-| `[0x06, e]` | IMU軌跡収集（0=off, 1=on）。既定 off |
+| `[0x06, m]` | 学習データ収集（0=オフ, 1=ふだん, 2=お手本）。既定オフ |
 | `[0x07, e]` | ジェスチャー検出（0=off, 1=on）。既定 off。FW `0.0.95+` |
 | `[0x09, hold u16 LE, voice_wait u16 LE]` | ひねった後の静止（500–3000 ms、既定500）と声なし終了（3000–10000 ms、既定10000）。接続のたびに送る。FW `0.0.118+` |
 | `[0x08, e]` | タップ権限（M5 StickC のみ）。0=ローカル録音トグル（既定・Handy）、1=notify-only。接続時に 1 を送り、Node は切断で 0 に戻す。nRF52/XIAO は無視 |

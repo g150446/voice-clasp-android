@@ -227,8 +227,7 @@ fun HomeScreen(
     val readingPassthroughEnabled by viewModel.readingPassthroughEnabled.collectAsState()
     val interactionMode by viewModel.interactionMode.collectAsState()
     val harborConnectionState by viewModel.harborConnectionState.collectAsState()
-    val gestureCaptureEnabled by viewModel.gestureCaptureEnabled.collectAsState()
-    val nodeGestureCaptureEnabled by viewModel.nodeGestureCaptureEnabled.collectAsState()
+    val gestureCaptureMode by viewModel.gestureCaptureMode.collectAsState()
     val gestureDetectEnabled by viewModel.gestureDetectEnabled.collectAsState()
     val nodeGestureDetectEnabled by viewModel.nodeGestureDetectEnabled.collectAsState()
     val gestureTiming by viewModel.gestureTiming.collectAsState()
@@ -1000,9 +999,10 @@ fun HomeScreen(
         val detectStatus = when {
             !gestureDetectEnabled ->
                 "オフ" + recordingTapLabel?.let { " — ${it}のみ（誤認識防止）" }.orEmpty()
+            gestureCaptureMode != GestureCaptureMode.OFF -> "動きの収集中は、ジェスチャーで録音しません"
             nodeGestureDetectEnabled == null -> "オン（Node未確認・FW 0.0.95+ が必要）"
             nodeGestureDetectEnabled == true ->
-                "オン — 肘を曲げて手を上げ、手首をひねって止めると録音開始。手を下ろすと終了"
+                "オン — 肘を曲げて手を上げ、手のひらを下・外へひねって止めると録音開始。手を下ろすと終了"
             else -> "Nodeがオフを報告（未対応ファームの可能性）"
         }
         Text(
@@ -1019,6 +1019,14 @@ fun HomeScreen(
         )
 
         if (gestureDetectEnabled) {
+            Text(
+                text = "着け方: 手の甲側で、USB-C端子を小指側に。左右どちらの腕でも同じです",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+            )
             GestureTimingControls(
                 timing = gestureTiming,
                 nodeTiming = nodeGestureTiming,
@@ -1062,42 +1070,7 @@ fun HomeScreen(
             onLaunchWatchApp = viewModel::launchPebbleWatchApp,
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "ジェスチャーIMU収集",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Switch(
-                checked = gestureCaptureEnabled,
-                onCheckedChange = viewModel::setGestureCaptureEnabled,
-            )
-        }
-        // The node holds this in RAM only, so show what it actually reported
-        // rather than what we asked for; a node reset silently turns it off.
-        val captureStatus = when {
-            !gestureCaptureEnabled -> "オフ — 誤発火の学習データは貯まりません"
-            nodeGestureCaptureEnabled == null -> "オン（Node未確認）"
-            nodeGestureCaptureEnabled == true ->
-                "オン — 1試行あたり約10KBを受信して履歴に保存します"
-            else -> "Nodeがオフを報告（収集非対応ファームの可能性）"
-        }
-        Text(
-            text = captureStatus,
-            fontSize = 11.sp,
-            color = if (nodeGestureCaptureEnabled == false && gestureCaptureEnabled) {
-                MaterialTheme.colorScheme.error
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 8.dp),
-        )
+        GestureCaptureSection(viewModel)
 
         OutlinedButton(
             onClick = {
@@ -1358,6 +1331,102 @@ fun HomeScreen(
     }
 }
 
+/** Collecting training data for the start gesture; nothing is recorded meanwhile. */
+@Composable
+private fun GestureCaptureSection(viewModel: VoiceViewModel) {
+    val mode by viewModel.gestureCaptureMode.collectAsState()
+    val nodeMode by viewModel.nodeGestureCaptureMode.collectAsState()
+    val condition by viewModel.captureCondition.collectAsState()
+    val status by viewModel.captureStatus.collectAsState()
+    val drivingMode by BleConnectionService.drivingMode.collectAsState()
+
+    Text(
+        text = "ジェスチャーの学習データ",
+        fontSize = 14.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    CaptureChips(
+        options = listOf(
+            GestureCaptureMode.OFF to "オフ",
+            GestureCaptureMode.EVERYDAY to "ふだん",
+            GestureCaptureMode.EXAMPLE to "お手本",
+        ),
+        selected = mode,
+        onSelect = viewModel::setGestureCaptureMode,
+    )
+    if (mode == GestureCaptureMode.EXAMPLE) {
+        CaptureChips(
+            options = CaptureArm.entries.map { it to it.label },
+            selected = condition.arm,
+            onSelect = { viewModel.setCaptureCondition(condition.copy(arm = it)) },
+        )
+        CaptureChips(
+            options = CapturePosture.entries.map { it to it.label },
+            selected = condition.posture,
+            onSelect = { viewModel.setCaptureCondition(condition.copy(posture = it)) },
+        )
+    }
+    val nodeProblem = mode != GestureCaptureMode.OFF && nodeMode != null && nodeMode != mode
+    Text(
+        text = when {
+            mode == GestureCaptureMode.OFF -> "オフ — 動きは保存しません"
+            nodeMode == null -> "Nodeが未接続か、応答がありません。今の動きは保存されません"
+            nodeProblem -> "Nodeが収集に切り替わっていません（FW 0.0.123+ が必要）"
+            drivingMode == DrivingMode.DRIVING -> "運転モード中は収集しません"
+            mode == GestureCaptureMode.EVERYDAY ->
+                "ふだんどおり過ごしてください。録音開始のジェスチャーはしないでください。音声は録りません"
+            else ->
+                "手のひら側へ腕を曲げ、手のひらを返して止める動きを、3秒以上あけて繰り返してください。1件ごとに音で知らせます。音声は録りません"
+        },
+        fontSize = 11.sp,
+        color = if (nodeProblem || (mode != GestureCaptureMode.OFF && nodeMode == null)) {
+            MaterialTheme.colorScheme.error
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = "お手本 ${status.counts.examples}/100件・ふだん ${status.counts.everyday}/300件" +
+                if (status.counts.missed > 0) "（不成立 ${status.counts.missed}件）" else "",
+            fontSize = 13.sp,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = viewModel::undoLastCapture, enabled = status.canUndo) {
+            Text("直前を取り消す")
+        }
+    }
+    if (status.message.isNotEmpty()) {
+        Text(text = status.message, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+    }
+}
+
+@Composable
+private fun <T> CaptureChips(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        options.forEach { (value, label) ->
+            FilterChip(
+                selected = selected == value,
+                onClick = { onSelect(value) },
+                label = { Text(label) },
+            )
+        }
+    }
+}
+
 @Composable
 private fun GestureTimingControls(
     timing: GestureTiming,
@@ -1592,7 +1661,6 @@ fun HistoryListScreen(
                     if (entry.gestureDiags.isNotEmpty()) {
                         append(" · ジェスチャ${entry.gestureDiags.size}")
                     }
-                    if (entry.trajectoryFile != null) append(" · 軌跡")
                     when (entry.gestureLabel) {
                         GestureLabel.INTENTIONAL -> append(" · 意図的")
                         GestureLabel.ACCIDENTAL -> append(" · 誤発火")
@@ -1769,17 +1837,10 @@ fun HistoryDetailScreen(
         GestureLabelRow(entry = entry, viewModel = viewModel)
 
         Text(
-            text = entry.trajectoryFile?.let { "IMU軌跡: $it" } ?: "IMU軌跡: なし（収集OFF）",
-            fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        // Only a node-side batch shares the trajectory's clock; say which one this
-        // is, because learning from misaligned milestones fails silently.
-        Text(
             text = if (entry.diagsFromNodeBatch) {
-                "診断: Node バッチ（軌跡とは別時刻軸・末尾のみ）"
+                "診断: Node バッチ（末尾のみ）"
             } else {
-                "診断: ライブ 0x30（全区間・軌跡とは別時刻軸）"
+                "診断: ライブ 0x30（全区間）"
             },
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

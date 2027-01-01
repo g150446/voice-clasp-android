@@ -481,10 +481,6 @@ internal class VoiceProcessor(
         val start = recordingStartedAtWallMs
         val stop = System.currentTimeMillis()
         pendingGestureDiags = GestureDiagStore.snapshotForRecording(start, stop)
-        // The trajectory cannot be claimed here. The node sends 0x02 first and
-        // only then flushes the batch (main.c, recording-stop handler), which
-        // takes about 250 ms of chunked notifications — so at this point it has
-        // not arrived. saveHistoryEntry() runs after ASR, by which time it has.
         recordingStoppedAtWallMs = stop
         Log.d(TAG, "Captured ${pendingGestureDiags.size} gesture diags for history")
     }
@@ -496,29 +492,12 @@ internal class VoiceProcessor(
         errorMessage: String,
     ) {
         val id = UUID.randomUUID().toString()
-        val trajectory = GestureTrajectoryStore.takeForRecording(recordingStoppedAtWallMs)
-        // The node batch was preferred on the assumption that it shares the
-        // trajectory's clock. It does not: its t_ms starts at the first push
-        // after a clear, measured 548 ms after the trajectory's t0 on
-        // session=143. Worse, the node's history buffer is routinely truncated
-        // -- that same gesture emitted 24 live diags but flushed a batch of 3,
-        // so preferring it threw away most of the sequence. Keep whichever
-        // actually carries the run, and write both into the CSV.
+        // The node's batch arrives after the stop and is often truncated to its
+        // last few entries: keep whichever source carries more of the run.
         val batch = GestureDiagStore.takeBatchForRecording(recordingStoppedAtWallMs)
         val live = pendingGestureDiags
         val useBatch = batch != null && batch.size >= live.size
         val diags = if (useBatch) batch!! else live
-        val trajectoryFile = trajectory?.let {
-            GestureTrajectoryStore.write(appContext, id, it, batch, live)
-        }
-        if (trajectory != null) {
-            Log.d(
-                TAG,
-                "Attached ${trajectory.samples.size} trajectory samples to $id " +
-                    "(node batch=${batch?.size ?: 0}, live=${live.size}, " +
-                    "kept ${if (useBatch) "node" else "live"})",
-            )
-        }
         historyRepository.addEntry(
             HistoryEntry(
                 id = id,
@@ -528,7 +507,6 @@ internal class VoiceProcessor(
                 isSilent = isSilent,
                 errorMessage = errorMessage,
                 gestureDiags = diags,
-                trajectoryFile = trajectoryFile,
                 diagsFromNodeBatch = useBatch,
                 interactionMode = BleConnectionService.interactionMode.value.name,
                 g2ClientActive = EvenG2ReadingSession.isClientActive(),

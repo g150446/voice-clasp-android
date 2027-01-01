@@ -37,12 +37,16 @@ class GestureTrajectoryTest {
     @Test
     fun `capture ack decodes`() {
         assertEquals(
-            BleEvent.GestureCaptureAck(enabled = true),
+            BleEvent.GestureCaptureAck(GestureCaptureMode.EVERYDAY),
             parseGestureCaptureAck(byteArrayOf(0x00, 0x55, 0x39, 0x01)),
         )
         assertEquals(
-            BleEvent.GestureCaptureAck(enabled = false),
+            BleEvent.GestureCaptureAck(GestureCaptureMode.OFF),
             parseGestureCaptureAck(byteArrayOf(0x00, 0x55, 0x39, 0x00)),
+        )
+        assertEquals(
+            BleEvent.GestureCaptureAck(GestureCaptureMode.EXAMPLE),
+            parseGestureCaptureAck(byteArrayOf(0x00, 0x55, 0x39, 0x02)),
         )
     }
 
@@ -130,32 +134,7 @@ class GestureTrajectoryTest {
         assertNull(GestureTrajectoryStore.onEnd(sentCount = 1, flags = 0))
     }
 
-    @Test
-    fun `only a matching attempt is attached to a recording`() {
-        begin(result = 2, count = 1)
-        GestureTrajectoryStore.onChunk(
-            0,
-            listOf(GestureTrajectorySample(0, 0, 1f, 1f, 1f, 0f, 0f, 0f)),
-        )
-        GestureTrajectoryStore.onEnd(sentCount = 1, flags = 0)
-        // A failed sequence never started a recording, so it must not be claimed.
-        assertNull(GestureTrajectoryStore.takeForRecording(System.currentTimeMillis()))
-    }
 
-    @Test
-    fun `a match is claimed once and only inside the window`() {
-        begin(result = 1, count = 1)
-        GestureTrajectoryStore.onChunk(
-            0,
-            listOf(GestureTrajectorySample(0, 0, 1f, 1f, 1f, 0f, 0f, 0f)),
-        )
-        GestureTrajectoryStore.onEnd(sentCount = 1, flags = 0)
-        val now = System.currentTimeMillis()
-        assertNull(GestureTrajectoryStore.takeForRecording(now - 60_000L))
-        assertNotNull(GestureTrajectoryStore.takeForRecording(now))
-        // Claiming it twice would attach one attempt to two history entries.
-        assertNull(GestureTrajectoryStore.takeForRecording(now))
-    }
 
     @Test
     fun `median period is measured, not the nominal field`() {
@@ -242,18 +221,6 @@ class GestureTrajectoryTest {
         assertEquals(listOf(0, 75), t.samples.map { it.tMs })
     }
 
-    @Test
-    fun `a zero stop time claims nothing`() {
-        begin(result = 1, count = 1)
-        GestureTrajectoryStore.onChunk(
-            0,
-            listOf(GestureTrajectorySample(0, 0, 1f, 1f, 1f, 0f, 0f, 0f)),
-        )
-        GestureTrajectoryStore.onEnd(1, 0)
-        // saveHistoryEntry() runs for non-gesture paths too, where no recording
-        // stopped; those must not adopt whatever trajectory happens to be held.
-        assertNull(GestureTrajectoryStore.takeForRecording(0L))
-    }
 
     @Test
     fun `csv embeds node milestones so the window can be segmented`() {

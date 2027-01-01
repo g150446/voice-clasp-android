@@ -1,8 +1,6 @@
 package com.g150446.voiceclasp
 
-import android.content.Context
 import android.util.Log
-import java.io.File
 import java.util.Locale
 
 /**
@@ -33,10 +31,26 @@ data class GestureTrajectorySample(
     }
 }
 
+/** What the node measured for a collected movement (0x36 version 2). */
+data class GestureCaptureInfo(
+    val mode: GestureCaptureMode,
+    val firmware: String,
+    val tiltDeg: Float,
+    val heightM: Float,
+    val turnDeg: Float,
+    /** From the start of the lift to the end of the window. */
+    val ageMs: Int,
+    val holdMs: Int,
+    /** How far the forearm swung towards the palm; null before FW 0.0.124. */
+    val swingDeg: Float? = null,
+    /** The same as travel of the hand; negative when it went the other way. */
+    val reachM: Float? = null,
+)
+
 /**
- * A complete gesture attempt: everything from the palm-up candidate to the
- * verdict. [result] is 1 when the node fired a recording and 2 when the
- * sequence failed, so both classes of training data arrive over the same path.
+ * The last seconds of movement up to the verdict. [result] is 1 when it passed as a
+ * start gesture, 2 when the arm was bent but no twist and hold followed, and 3 when
+ * the movement did not even count as bending (0.0.124+).
  */
 data class GestureTrajectory(
     val session: Int,
@@ -50,6 +64,8 @@ data class GestureTrajectory(
     val notifyError: Boolean,
     val declaredCount: Int,
     val receivedAtMs: Long,
+    /** Null for the 6 s dump a Mac tool asks for. */
+    val capture: GestureCaptureInfo? = null,
 ) {
     val isMatch: Boolean get() = result == 1
     val complete: Boolean get() = samples.size == declaredCount && !overflow && !notifyError
@@ -124,20 +140,9 @@ data class GestureTrajectory(
     }
 }
 
-/**
- * Assembles the 0x36 / 0x37 / 0x38 batch and writes each attempt to its own CSV.
- *
- * Trajectories are ~30 KB each, so they go to files rather than into the history
- * SharedPreferences — `voice_history_prefs.xml` is already past half a megabyte
- * and would not survive them. [HistoryEntry] carries only the file name.
- */
+/** Assembles one 0x36 / 0x37 / 0x38 batch; [GestureDataset] stores it. */
 object GestureTrajectoryStore {
     private const val TAG = "GestureTrajectory"
-    const val DIR_NAME = "gesture_trajectories"
-
-    /** Roughly a week of clinic use; oldest are pruned once over. */
-    private const val MAX_FILES = 400
-
     private var session = 0
     private var result = 0
     private var reason = 0
@@ -147,6 +152,7 @@ object GestureTrajectoryStore {
     private var overflow = false
     private var notifyError = false
     private var receiving = false
+    private var capture: GestureCaptureInfo? = null
 
     /**
      * Indexed by the chunk's own start offset rather than appended.
@@ -159,13 +165,6 @@ object GestureTrajectoryStore {
      */
     private val buffer = sortedMapOf<Int, GestureTrajectorySample>()
 
-    /** Latest completed attempt, consumed when a recording ends. */
-    @Volatile
-    private var last: GestureTrajectory? = null
-
-    @Volatile
-    private var lastEndedAtMs: Long = 0L
-
     @Synchronized
     fun onBegin(
         session: Int,
@@ -174,7 +173,9 @@ object GestureTrajectoryStore {
         sampleCount: Int,
         periodMs: Int,
         gyroBiasY: Float,
+        capture: GestureCaptureInfo? = null,
     ) {
+        this.capture = capture
         this.session = session
         this.result = result
         this.reason = reason
@@ -214,10 +215,9 @@ object GestureTrajectoryStore {
             notifyError = notifyError,
             declaredCount = declaredCount,
             receivedAtMs = System.currentTimeMillis(),
+            capture = capture,
         )
         buffer.clear()
-        last = trajectory
-        lastEndedAtMs = trajectory.receivedAtMs
         Log.i(
             TAG,
             "Trajectory session=$session result=$result samples=${trajectory.samples.size}" +
@@ -227,66 +227,9 @@ object GestureTrajectoryStore {
         return trajectory
     }
 
-    /**
-     * The trajectory belonging to a recording that just stopped, or null.
-     *
-     * The node flushes a successful attempt inside its recording-stop handler, so
-     * it lands within a second or so of the stop and well before ASR finishes.
-     */
-    @Synchronized
-    fun takeForRecording(recordingStopMs: Long, windowMs: Long = 5_000L): GestureTrajectory? {
-        if (recordingStopMs <= 0L) return null
-        val candidate = last ?: return null
-        if (!candidate.isMatch) return null
-        // Bounds are on when the batch *arrived*, not on now: the caller runs
-        // after ASR, seconds later, but the batch lands right after the stop.
-        if (lastEndedAtMs < recordingStopMs - 1_000L) return null
-        if (lastEndedAtMs > recordingStopMs + windowMs) return null
-        last = null
-        return candidate
-    }
-
-    fun directory(context: Context): File =
-        File(context.applicationContext.filesDir, DIR_NAME).apply { mkdirs() }
-
-    /**
-     * Writes [trajectory] and returns the file name to store on the history entry.
-     * [milestones] must be the node's own batch, or null — see [GestureTrajectory.toCsv].
-     */
-    fun write(
-        context: Context,
-        entryId: String,
-        trajectory: GestureTrajectory,
-        milestones: List<GestureDiagEntry>? = null,
-        liveDiags: List<GestureDiagEntry>? = null,
-    ): String? {
-        if (trajectory.samples.isEmpty()) return null
-        val dir = directory(context)
-        val file = File(dir, "$entryId.csv")
-        return runCatching {
-            file.writeText(trajectory.toCsv(milestones, liveDiags))
-            prune(dir)
-            file.name
-        }.onFailure { Log.w(TAG, "Failed to write trajectory", it) }.getOrNull()
-    }
-
-    fun read(context: Context, fileName: String): String? {
-        val file = File(directory(context), fileName)
-        if (!file.isFile) return null
-        return runCatching { file.readText() }.getOrNull()
-    }
-
-    private fun prune(dir: File) {
-        val files = dir.listFiles()?.sortedBy { it.lastModified() } ?: return
-        if (files.size <= MAX_FILES) return
-        files.take(files.size - MAX_FILES).forEach { it.delete() }
-    }
-
     @Synchronized
     fun clear() {
         buffer.clear()
         receiving = false
-        last = null
-        lastEndedAtMs = 0L
     }
 }
