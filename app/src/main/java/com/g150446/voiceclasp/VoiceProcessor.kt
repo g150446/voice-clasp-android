@@ -268,19 +268,12 @@ internal class VoiceProcessor(
 
     private val pcmBuffer = ByteArrayOutputStream()
     private var isCollectingPcm = false
-    /** SESAME lock commands. Unlock asks like the screen agent: Node single tap = go, double tap or silence = stop. */
+    /** SESAME lock commands. All recognized commands run immediately. */
     private val sesameVoice by lazy {
         val store = SesamePairingStore(appContext)
         SesameVoiceController(
             loadPairing = store::load,
             send = SesameRelayClient::send,
-            confirm = { question ->
-                val prompt = "$question 1タップで実行、ダブルタップで中止"
-                BleConnectionService.setResponse(prompt)
-                if (EvenG2ReadingSession.isClientActive()) EvenG2ReadingSession.publishResponse(prompt)
-                speakHarborAnnouncement(prompt, manageVoiceState = false)
-                ScreenAgentState.ask(question)
-            },
         )
     }
 
@@ -1695,7 +1688,7 @@ internal class VoiceProcessor(
                 presentResponse(message)
                 return
             }
-            // SESAME (ble-lock-relay): fixed phrases only, never through the LLM. Unlock waits for a tap.
+            // SESAME (ble-lock-relay): fixed phrases only, never through the LLM.
             SesameVoiceCommand.parse(query)?.let { command ->
                 Log.i(TAG, "SESAME voice command: ${command.name}")
                 val message = sesameVoice.handle(command)

@@ -5,8 +5,6 @@ import io.github.blelockrelay.protocol.CommandResponse
 /** Short sentences for the glass and for reading aloud. */
 object SesameTexts {
     const val NOT_PAIRED = "SESAMEの中継機が登録されていません。ホーム画面のSESAME欄で登録してください"
-    const val UNLOCK_QUESTION = "鍵を開けますか？"
-    const val UNLOCK_CANCELLED = "解錠を中止しました"
 
     fun state(resp: CommandResponse): String {
         val lock = when (resp.lockState) {

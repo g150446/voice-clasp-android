@@ -1,5 +1,6 @@
 package com.g150446.voiceclasp.sesame
 
+import io.github.blelockrelay.protocol.CommandResponse
 import io.github.blelockrelay.protocol.RemoteCommand
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -17,18 +18,34 @@ class SesameVoiceControllerTest {
         }
     }
 
-    @Test fun unlockIsNotSentWithoutAYes() = runTest {
-        val r = Recorder()
-        var asked = 0
-        val c = SesameVoiceController({ pairing }, r::send, confirm = { asked++; false })
-        assertEquals(SesameTexts.UNLOCK_CANCELLED, c.handle(SesameVoiceCommand.UNLOCK))
-        assertEquals(1, asked)
-        assertTrue(r.sent.isEmpty())
+    private fun answer(result: String, reason: String = "") = SesameCallResult.Answered(
+        CommandResponse(
+            v = 1, relayId = "relay", controllerId = "controller", command = "unlock",
+            challenge = "test", result = result, reason = reason,
+            lockState = if (result == "unlocked") "UNLOCKED" else "LOCKED",
+            connection = "READY", batteryPercent = 90,
+        ),
+    )
+
+    @Test fun spokenUnlockSendsOnceImmediately() = runTest {
+        val r = Recorder(answer("unlocked"))
+        val c = SesameVoiceController({ pairing }, r::send)
+        val message = c.handle(requireNotNull(SesameVoiceCommand.parse("鍵を開けて")))
+        assertEquals(listOf(RemoteCommand.UNLOCK), r.sent)
+        assertEquals("鍵を開けました", message)
+    }
+
+    @Test fun disabledUnlockReportsRefusalWithoutRetry() = runTest {
+        val r = Recorder(answer("not_sent", "UNLOCK_DISABLED"))
+        val c = SesameVoiceController({ pairing }, r::send)
+        val message = c.handle(SesameVoiceCommand.UNLOCK)
+        assertEquals(listOf(RemoteCommand.UNLOCK), r.sent)
+        assertTrue(message.contains("解錠が無効"))
     }
 
     @Test fun unlockIsSentOnceEvenWhenTheResultIsUnknown() = runTest {
         val r = Recorder(SesameCallResult.NoAnswer)
-        val c = SesameVoiceController({ pairing }, r::send, confirm = { true })
+        val c = SesameVoiceController({ pairing }, r::send)
         val message = c.handle(SesameVoiceCommand.UNLOCK)
         assertEquals(listOf(RemoteCommand.UNLOCK), r.sent)
         assertTrue(message, message.contains("自動では再送しません"))
@@ -36,7 +53,7 @@ class SesameVoiceControllerTest {
 
     @Test fun lockAndStatusDoNotAsk() = runTest {
         val r = Recorder()
-        val c = SesameVoiceController({ pairing }, r::send, confirm = { throw AssertionError("must not ask") })
+        val c = SesameVoiceController({ pairing }, r::send)
         c.handle(SesameVoiceCommand.LOCK)
         c.handle(SesameVoiceCommand.STATUS)
         assertEquals(listOf(RemoteCommand.LOCK, RemoteCommand.STATUS), r.sent)
@@ -44,7 +61,7 @@ class SesameVoiceControllerTest {
 
     @Test fun notPairedSendsNothing() = runTest {
         val r = Recorder()
-        val c = SesameVoiceController({ null }, r::send, confirm = { true })
+        val c = SesameVoiceController({ null }, r::send)
         assertEquals(SesameTexts.NOT_PAIRED, c.handle(SesameVoiceCommand.UNLOCK))
         assertTrue(r.sent.isEmpty())
     }

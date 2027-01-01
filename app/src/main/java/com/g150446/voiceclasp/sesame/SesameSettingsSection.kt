@@ -77,8 +77,8 @@ fun SesameSettingsSection() {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     Text(
-        "「鍵の状態」「鍵を閉めて」はすぐ実行。「鍵を開けて」は確認のあと、Nodeの1タップ（またはこの画面の「実行」）で解錠、" +
-            "ダブルタップで中止。発話全体が決まった言い方のときだけ反応します。",
+        "「鍵の状態」「鍵を閉めて」「鍵を開けて」は確認なしですぐに実行します。" +
+            "発話全体が決まった言い方のときだけ反応します。",
         fontSize = 11.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(bottom = 4.dp),
