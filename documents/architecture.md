@@ -267,7 +267,7 @@ Handy の接続 800 ms 後 claim より後（0 / 1000 / 1600 ms）に RX `0x02` 
 | ダブルタップ (`0x12`) | notify-only | G2 接続中はモード別指示録音（先頭「グラスモード変更」（または発話全体が「〈モード名〉モード（に切り替えて）」だけ）はモード切替）。録音の開始/終了は接続中は常にダブルタップのみが担う。未接続時はホームの double 選択時だけ録音 start/stop |
 | M5 StickC single | RX `0x08 0x01` で notify-only（既定はローカルトグル） | 接続時に `0x08 0x01` を送り、上記のホスト承認へ統一 |
 
-無音による RX `0x00` 自動停止は廃止済み。  
+Android からの無音による RX `0x00` 自動停止は廃止済み。ジェスチャーで始めた録音に声がないときは Node が終える（FW `0.0.118+`）。  
 詳細は [`ble_protocol.md`](ble_protocol.md) / [`gesture_detect_default_off.md`](gesture_detect_default_off.md) /
 [`smart_glasses_output.md`](smart_glasses_output.md)。
 

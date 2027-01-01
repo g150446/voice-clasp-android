@@ -170,4 +170,5 @@ Spectrum VAD fallback: reason=Silero output stuck near zero, speechFrames=12/31 
 以前は電話マイク経路に対して振幅ベースの簡易 VAD を持っていたが、現在は削除済み。  
 録音セッションは TX `0x01`/`0x02` でアプリ状態を動かす。開始は手首ジェスチャー
 （FW 自律）または single tap のホスト承認（RX `0x01`/`0x00`、FW `0.0.94+`）。
-Android は無音検出で RX `0x00` を送らない。
+Android は無音検出で RX `0x00` を送らない。ジェスチャーで始めた録音に声がないときは、Node 側の声検出が
+録音を終える（FW `0.0.118+`、待ち時間はアプリの設定）。

@@ -2,10 +2,11 @@ package com.g150446.voiceclasp
 
 import android.content.Context
 
-/** Tap event that starts and stops BLE recording. */
+/** Tap event that starts and stops BLE recording. [OFF]: taps never do; the gesture still can. */
 enum class RecordingTapMode {
     SINGLE,
-    DOUBLE;
+    DOUBLE,
+    OFF;
 
     companion object {
         fun fromStorage(value: String?): RecordingTapMode =

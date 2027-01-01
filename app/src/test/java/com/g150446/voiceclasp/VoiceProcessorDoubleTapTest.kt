@@ -15,6 +15,35 @@ class VoiceProcessorDoubleTapTest {
         // A stored choice still wins over the default.
         assertEquals(RecordingTapMode.SINGLE, RecordingTapMode.fromStorage("SINGLE"))
         assertEquals(RecordingTapMode.DOUBLE, RecordingTapMode.fromStorage("DOUBLE"))
+        assertEquals(RecordingTapMode.OFF, RecordingTapMode.fromStorage("OFF"))
+    }
+
+    @Test
+    fun `off mode never records or interrupts on any tap`() {
+        for (event in RecordingTapEvent.entries)
+            for (interaction in InteractionMode.entries)
+                for (g2 in listOf(false, true))
+                    for (state in VoiceState.entries)
+                        for (purpose in CapturePurpose.entries) {
+                            assertEquals(
+                                RecordingTapAction.NONE,
+                                recordingTapAction(RecordingTapMode.OFF, event, interaction, g2, state, purpose),
+                            )
+                        }
+    }
+
+    @Test
+    fun `off mode still answers a visible confirm prompt`() {
+        fun action(event: RecordingTapEvent) = recordingTapAction(
+            mode = RecordingTapMode.OFF,
+            event = event,
+            interactionMode = InteractionMode.HARBOR,
+            g2ClientActive = false,
+            state = VoiceState.READY,
+            harborConfirmPending = true,
+        )
+        assertEquals(RecordingTapAction.CONFIRM_HARBOR, action(RecordingTapEvent.SINGLE))
+        assertEquals(RecordingTapAction.CANCEL_HARBOR, action(RecordingTapEvent.DOUBLE))
     }
 
     @Test

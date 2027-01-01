@@ -194,6 +194,13 @@ class BleConnectionService : Service() {
         val gestureDetectEnabled: StateFlow<Boolean> = _gestureDetectEnabled.asStateFlow()
 
         /** What the node reported over 0x3A, or null while unconfirmed. */
+        private val _gestureTiming = MutableStateFlow(GestureTiming.DEFAULT)
+        val gestureTiming: StateFlow<GestureTiming> = _gestureTiming.asStateFlow()
+
+        /** Timing the node reports; null until it does (older firmware never will). */
+        private val _nodeGestureTiming = MutableStateFlow<GestureTiming?>(null)
+        val nodeGestureTiming: StateFlow<GestureTiming?> = _nodeGestureTiming.asStateFlow()
+
         private val _nodeGestureDetectEnabled = MutableStateFlow<Boolean?>(null)
         val nodeGestureDetectEnabled: StateFlow<Boolean?> =
             _nodeGestureDetectEnabled.asStateFlow()
@@ -287,6 +294,22 @@ class BleConnectionService : Service() {
             GestureDetectPreferences(context).setEnabled(enabled)
             _gestureDetectEnabled.value = enabled
             sendGestureDetect(enabled)
+        }
+
+        fun initializeGestureTiming(context: Context) {
+            _gestureTiming.value = GestureTimingPreferences(context).timing()
+        }
+
+        fun setGestureTiming(context: Context, timing: GestureTiming) {
+            val value = timing.clamped()
+            GestureTimingPreferences(context).setTiming(value)
+            _gestureTiming.value = value
+            sendGestureTiming(value)
+        }
+
+        /** Re-asserted on every connect; the node holds it in RAM only. */
+        private fun sendGestureTiming(timing: GestureTiming) {
+            instance?.bleManager?.sendToRx(gestureTimingCommand(timing))
         }
 
         fun initializeRecordingCueEnabled(context: Context) {
@@ -826,6 +849,7 @@ class BleConnectionService : Service() {
         initializeRecordingTapMode(applicationContext)
         initializeGestureCaptureEnabled(applicationContext)
         initializeGestureDetectEnabled(applicationContext)
+        initializeGestureTiming(applicationContext)
         initializeRecordingCueEnabled(applicationContext)
         // Create it up front: `run-as ... tar c files/gesture_trajectories` emits a
         // corrupt archive with no clear error when the directory is missing, and
@@ -876,6 +900,7 @@ class BleConnectionService : Service() {
                             acquireWakeLock()
                             setDrivingMode(applicationContext, drivingModeController.mode.value)
                             sendGestureCapture(_gestureCaptureEnabled.value)
+                            sendGestureTiming(_gestureTiming.value)
                             sendGestureDetect(_gestureDetectEnabled.value)
                             sendTapNotifyOnly(true)
                         }
@@ -886,6 +911,7 @@ class BleConnectionService : Service() {
                             _nodePendingDrivingMode.value = null
                             _nodeGestureCaptureEnabled.value = null
                             _nodeGestureDetectEnabled.value = null
+                            _nodeGestureTiming.value = null
                             // Drop phantom RECORDING/SPEAKING so scan/reconnect UI stays usable
                             // and the recording overlay cannot stick after a link drop.
                             voiceProcessor?.onBleLinkLost()
@@ -908,6 +934,7 @@ class BleConnectionService : Service() {
                         if (event is BleEvent.OperationModeAck) onOperationModeAck(event)
                         if (event is BleEvent.GestureCaptureAck) onGestureCaptureAck(event)
                         if (event is BleEvent.GestureDetectAck) onGestureDetectAck(event)
+                        if (event is BleEvent.GestureTimingAck) _nodeGestureTiming.value = event.timing
                     }
                     voiceProcessor?.handleBleInput(input)
                 }

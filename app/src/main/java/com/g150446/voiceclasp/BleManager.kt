@@ -73,6 +73,8 @@ sealed class BleEvent {
      * of trajectory capture. Default off on the node; RAM only.
      */
     data class GestureDetectAck(val enabled: Boolean) : BleEvent()
+    /** Lift gesture timing in use on the node (event 0x3B, FW 0.0.118+). */
+    data class GestureTimingAck(val timing: GestureTiming) : BleEvent()
     /** Live milestone/reject sample (event 0x30). Not used for voice pipeline. */
     data class GestureDiag(
         val stage: Int,
@@ -948,6 +950,7 @@ class BleManager(
                     }
                     0x39 -> parseGestureCaptureAck(data)
                     0x3A -> parseGestureDetectAck(data)
+                    0x3B -> parseGestureTimingAck(data)
                     0x40 -> parseOperationModeAck(data)
                     else -> null
                 } ?: return

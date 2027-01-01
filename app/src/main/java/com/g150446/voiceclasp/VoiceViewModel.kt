@@ -88,6 +88,10 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
     val nodeGestureDetectEnabled: StateFlow<Boolean?> =
         BleConnectionService.nodeGestureDetectEnabled
 
+    val gestureTiming: StateFlow<GestureTiming> = BleConnectionService.gestureTiming
+
+    val nodeGestureTiming: StateFlow<GestureTiming?> = BleConnectionService.nodeGestureTiming
+
     val recordingCueEnabled: StateFlow<Boolean> =
         BleConnectionService.recordingCueEnabled
 
@@ -372,6 +376,10 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setGestureDetectEnabled(enabled: Boolean) {
         BleConnectionService.setGestureDetectEnabled(getApplication(), enabled)
+    }
+
+    fun setGestureTiming(timing: GestureTiming) {
+        BleConnectionService.setGestureTiming(getApplication(), timing)
     }
 
     fun setRecordingCueEnabled(enabled: Boolean) {
