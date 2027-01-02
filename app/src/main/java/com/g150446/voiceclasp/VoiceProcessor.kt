@@ -27,6 +27,8 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.text.SimpleDateFormat
+import java.time.LocalDateTime
+import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -1680,6 +1682,10 @@ internal class VoiceProcessor(
                 presentResponse(message)
                 return
             }
+            parseClockRequest(query, LocalDateTime.now())?.let { request ->
+                presentResponse(setClockAlarm(query, request))
+                return
+            }
             if (!isOpenClawRoute()) {
                 pilotAppLaunchReply(query)?.let { message ->
                     BleConnectionService.setResponse(message)
@@ -1788,6 +1794,7 @@ internal class VoiceProcessor(
                     "textLen=${chatResult.text.length}",
             )
             val reminderCall = chatResult.toolCalls.firstOrNull { it.name == "set_reminder" }
+            val alarmCall = chatResult.toolCalls.firstOrNull { it.name == SET_ALARM_TOOL_NAME }
             val harborCall = chatResult.toolCalls.firstOrNull { it.name == HARBOR_COMMAND_TOOL_NAME }
             val chatGptCall = chatResult.toolCalls.firstOrNull { it.name == CHATGPT_CONVERSATION_TOOL_NAME }
             val accessibilityCall = chatResult.toolCalls.firstOrNull { it.name == ENABLE_ACCESSIBILITY_TOOL_NAME }
@@ -1795,6 +1802,8 @@ internal class VoiceProcessor(
             val operateCall = chatResult.toolCalls.firstOrNull { it.name == OPERATE_PHONE_TOOL_NAME }
             when {
                 reminderCall != null -> handleReminderToolCall(reminderCall.argumentsJson)
+                alarmCall != null ->
+                    presentResponse(handleAlarmToolCall(query, alarmCall.argumentsJson, HARNESS_CONVERSATION_ID))
                 chatGptCall != null -> {
                     handleChatGptConversationToolCall(BleConnectionService.transcription.value)
                     BleConnectionService.setVoiceState(VoiceState.READY)
@@ -1930,6 +1939,23 @@ internal class VoiceProcessor(
                 transcribedText = query,
             )
             responseLanguageCode = language
+            parseClockRequest(query, LocalDateTime.now())?.let { request ->
+                val message = setClockAlarm(query, request)
+                notifyAssistantUi(
+                    requestId = requestId,
+                    conversationId = conversationId,
+                    text = message,
+                    success = true,
+                    speaking = speakResponse,
+                )
+                presentResponse(
+                    message,
+                    requestId = requestId,
+                    origin = origin,
+                    allowPhoneAudio = speakResponse,
+                )
+                return@launch
+            }
             pilotAppLaunchReply(query)?.let { message ->
                 BleConnectionService.setResponse(message)
                 saveHistoryEntry(query, message, isSilent = false, errorMessage = "")
@@ -1996,6 +2022,24 @@ internal class VoiceProcessor(
                     )
                     presentResponse(
                         reply.text.ifBlank { "リマインダーを設定しました" },
+                        requestId = requestId,
+                        origin = origin,
+                        allowPhoneAudio = speakResponse,
+                    )
+                    return@onSuccess
+                }
+                val alarmCall = reply.toolCalls.firstOrNull { it.name == SET_ALARM_TOOL_NAME }
+                if (alarmCall != null) {
+                    val message = handleAlarmToolCall(query, alarmCall.argumentsJson, conversationId)
+                    notifyAssistantUi(
+                        requestId = requestId,
+                        conversationId = conversationId,
+                        text = message,
+                        success = true,
+                        speaking = speakResponse,
+                    )
+                    presentResponse(
+                        message,
                         requestId = requestId,
                         origin = origin,
                         allowPhoneAudio = speakResponse,
@@ -2308,6 +2352,25 @@ internal class VoiceProcessor(
         }
         BleConnectionService.setResponse(message)
         saveHistoryEntry(transcription = stt, response = message, isSilent = false, errorMessage = "")
+        return message
+    }
+
+    /** Sets an alarm or timer in the clock app; returns the feedback shown to the user. */
+    private suspend fun setClockAlarm(stt: String, request: ClockRequest?): String {
+        val message = if (request != null) {
+            ClockAlarm.set(appContext, request)
+        } else {
+            "アラームの時刻が分かりませんでした。もう一度お願いします"
+        }
+        BleConnectionService.setResponse(message)
+        saveHistoryEntry(transcription = stt, response = message, isSilent = false, errorMessage = "")
+        return message
+    }
+
+    private suspend fun handleAlarmToolCall(stt: String, argumentsJson: String, conversationId: String): String {
+        val message = setClockAlarm(stt, ClockAlarmTool.parse(argumentsJson, ZoneId.systemDefault()))
+        // A finished request left in the context could be set again by the next turn.
+        assistantGateway.resetConversation(conversationId)
         return message
     }
 
