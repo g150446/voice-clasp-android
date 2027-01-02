@@ -337,6 +337,20 @@ ICU `Katakana-Latin` のローマ字と英字ラベルの `consonantSkeleton` �
 サービスからの起動は `SYSTEM_ALERT_WINDOW` によるバックグラウンド起動制限の除外に頼る。
 Harbor・OpenClaw ではこの判定をしない。
 
+## 音声でのアラーム・タイマー
+
+`ClockAlarm.kt`。発話全体が「7時に起こして」「1分後にアラームをセットして」のような依頼なら、LLM へ渡さず
+`parseClockRequest` で読み取り、`AlarmClock` の Intent でスマホの時計アプリへ渡す（録音パイプライン・Android
+アシスタントの両経路）。自由な言い方は LLM の `set_alarm` ツール（Groq / OpenRouter / OpenClaw）が同じ処理を呼ぶ。
+端末内モデルには `set_alarm` を渡していない。Harbor の確認画面や OpenClaw の確認待ちに入る G2 の録音では判定しない。
+
+- 時刻指定はアラーム、「〜後」「〜分のタイマー」は秒まで指定できるタイマーにする。
+- 時計アプリは時と分しか受け取らず、次に来るその時刻に鳴らす。違う日に鳴るのを避けるため、24時間より先は断る。
+- 午前・午後の指定がない時刻は24時間表記とみなす（「7時」は7:00）。日中の「1〜5時」は午後とし、返事で午前・午後を伝える。
+- 確認・変更・取り消しは時計アプリで行う。セット後に `nextAlarmClock` を見て、入っていなければそう伝える
+  （タイマーは OS から見えないので確認できない）。
+- 権限は `SET_ALARM`（許可画面なし）。バックグラウンドからの起動は `SYSTEM_ALERT_WINDOW` に頼る。
+
 ## 応答言語と TTS
 
 - `SpeechLanguageResolver.kt`

@@ -215,6 +215,7 @@ object GroqChatRequestBuilder {
                 })
             })
         }
+        if (!harborOnly) put(ClockAlarmTool.toolDefinitionJson())
         if (includeHarbor) {
             put(HarborCommandTool.toolDefinitionJson())
         }
@@ -291,7 +292,7 @@ object GroqChatRequestBuilder {
         }
         val chatGptAppendix = ChatGptConversationTool.systemAppendix(chatGptMode, harborActive = includeHarbor)
         val operateAppendix = if (operatePhone) " ${ScreenAgentTools.OPERATE_PHONE_APPENDIX}" else ""
-        return "$basePrompt $reminderInstructions$harborAppendix$chatGptAppendix$operateAppendix" +
+        return "$basePrompt $reminderInstructions ${ClockAlarmTool.SYSTEM_APPENDIX}$harborAppendix$chatGptAppendix$operateAppendix" +
             ScreenContextPrompt.systemAppendix(screenContext?.withoutImage())
     }
 
