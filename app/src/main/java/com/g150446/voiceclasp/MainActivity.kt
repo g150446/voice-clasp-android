@@ -18,7 +18,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -186,7 +186,10 @@ fun VoiceScreen(
 
     key(currentScreen) {
         when (currentScreen) {
-            AppScreen.HOME -> HomeScreen(modifier = modifier, viewModel = viewModel)
+            AppScreen.HOME -> Column(modifier = modifier.fillMaxSize()) {
+                NodeConnectionBar(viewModel)
+                HomeScreen(viewModel = viewModel)
+            }
             AppScreen.HISTORY_LIST -> HistoryListScreen(modifier = modifier, viewModel = viewModel)
             AppScreen.HISTORY_DETAIL -> HistoryDetailScreen(modifier = modifier, viewModel = viewModel)
             AppScreen.REMINDER_LIST -> ReminderListScreen(modifier = modifier, viewModel = viewModel)
@@ -194,6 +197,34 @@ fun VoiceScreen(
             AppScreen.HARBOR_DEVICES -> HarborDevicesScreen(modifier, viewModel)
             AppScreen.HARBOR_WORKSPACES -> HarborWorkspacesScreen(modifier, viewModel)
             AppScreen.HARBOR_DETAIL -> HarborWorkspaceScreen(modifier, viewModel)
+        }
+    }
+}
+
+/** Node の接続状態。スクロールしても見えるよう、ホーム画面の上端に固定する。 */
+@Composable
+private fun NodeConnectionBar(viewModel: VoiceViewModel) {
+    val connectionState by viewModel.bleConnectionState.collectAsState()
+    val batteryLevel by viewModel.batteryLevel.collectAsState()
+    val connected = connectionState == BleConnectionState.CONNECTED
+    val label = when (connectionState) {
+        BleConnectionState.CONNECTED -> "Connected"
+        BleConnectionState.CONNECTING -> "Connecting..."
+        BleConnectionState.SCANNING -> "Scanning..."
+        BleConnectionState.DISCONNECTED -> "Disconnected"
+    }
+    val contentColor = if (connected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (connected) Color(0xFF2E7D32) else MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text("Node: $label", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = contentColor)
+        if (connected) {
+            Text("電池 ${batteryLevel?.let { "$it%" } ?: "..."}", fontSize = 14.sp, color = contentColor)
         }
     }
 }
@@ -213,7 +244,6 @@ fun HomeScreen(
     val availableBleDevices by viewModel.availableBleDevices.collectAsState()
     val selectedBleDeviceAddress by viewModel.selectedBleDeviceAddress.collectAsState()
     val preferredBleDevice by viewModel.preferredBleDevice.collectAsState()
-    val batteryLevel by viewModel.batteryLevel.collectAsState()
     val isPrimary by viewModel.isPrimary.collectAsState()
     val doubleTapStatus by viewModel.doubleTapStatus.collectAsState()
     val singleTapStatus by viewModel.singleTapStatus.collectAsState()
@@ -508,23 +538,11 @@ fun HomeScreen(
             }
         }
 
-        val (dotColor, bleLabel) = when (bleConnectionState) {
-            BleConnectionState.CONNECTED -> Color(0xFF43A047) to "BLE Connected"
-            BleConnectionState.CONNECTING -> Color(0xFFFFA726) to "BLE Connecting..."
-            BleConnectionState.SCANNING -> Color(0xFF42A5F5) to "BLE Scanning..."
-            BleConnectionState.DISCONNECTED -> Color(0xFF9E9E9E) to "BLE Disconnected"
-        }
         Row(
             modifier = Modifier.padding(bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Canvas(modifier = Modifier.size(8.dp)) { drawCircle(color = dotColor) }
-            Text(text = bleLabel, fontSize = 12.sp, color = dotColor)
-            if (bleConnectionState == BleConnectionState.CONNECTED) {
-                val batteryText = batteryLevel?.let { "$it%" } ?: "..."
-                Text(text = batteryText, fontSize = 12.sp, color = dotColor)
-            }
             if (bleMode && state == VoiceState.RECORDING) {
                 Text(text = "(nRF52840 recording)", fontSize = 11.sp, color = Color(0xFF9E9E9E))
             }
